@@ -96,9 +96,9 @@ if os.getenv("ENVIRONMENT") == "development":
 | `test_gdelt.py` | → `tests/` verschieben |
 | `test_general_ev.py` | → `tests/` verschieben |
 | `simple_api_test.py` | → `tests/` verschieben |
-| `demo_script.py` | → `scripts/` oder `examples/` verschieben |
-| `streamlit_app.py` | → `scripts/` verschieben oder entfernen |
-| `create_strategy.ps1` | → `scripts/` verschieben oder entfernen |
+| `demo_script.py` | ✅ Entfernt (26.12.2026) |
+| `streamlit_app.py` | ✅ Entfernt (26.12.2026) |
+| `create_strategy.ps1` | ✅ Entfernt (26.12.2026) |
 | `main_backup.py` | Löschen (dafür gibt es Git) |
 | `README.md.backup` | Löschen (dafür gibt es Git) |
 | `API_SETUP.md` | → `docs/` verschieben |
@@ -170,6 +170,8 @@ Auch wenn environment-gesteuert: In einer Security-Review ist das ein Finding.
 **Problem:** `STRATEGY/` enthält 66 KB an operativen Dokumenten (Influencer Research, Daily Operations Checklist, TikTok Policy Analysis). Frage: Gehört das in ein öffentliches Repository?
 
 **Aktion:** Prüfen ob sensible Informationen enthalten sind. Falls ja → in privates Repo oder `.gitignore` verschieben.
+
+✅ Erledigt (26.12.2026). Der Ordner ist entfernt, nur der technische Fahrplan bleibt.
 
 ---
 
