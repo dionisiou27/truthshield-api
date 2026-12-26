@@ -22,7 +22,7 @@ TruthShield does not remove content, does not judge opinions, and does not opera
 
 The theoretical foundation draws on empirical research demonstrating that a small fraction of accounts produces a disproportionate share of misleading content, systematically distorting collective norm perceptions in digital spaces. The project investigates whether targeted, visible counter-speech at high-impact nodes can function as social proof that restores accurate norm perception and reactivates bystander engagement.
 
-The prototype is subject to ongoing academic evaluation. An Extended Abstract has been submitted to the bidt Digital Transformation Research Conference 2026 (Session: Communication and Society). The system is being validated within a pan-European consortium (DE, AT, BG, UA) under Horizon Europe Cluster 2 (Democracy and Governance).
+The prototype is subject to ongoing academic evaluation. An Extended Abstract has been submitted to the bidt Digital Transformation Research Conference 2026 (Session: Communication and Society). A Horizon Europe proposal to validate the system independently with a pan-European consortium was submitted in September 2026 and is under evaluation.
 
 ## Architecture
 
@@ -40,8 +40,8 @@ The pipeline integrates four operational layers:
 
 These principles are non-negotiable:
 
-- Human-in-the-loop validation for all interventions; interventions whose source-diversity constraints cannot be met are flagged for mandatory human review
-- Full transparency: every generated intervention carries an AI-assisted / human-reviewed disclosure in the generation pipeline
+- Human-in-the-loop validation for all interventions; nothing enters the publish queue without a named reviewer, and interventions whose source-diversity constraints cannot be met are flagged for mandatory human review
+- Full transparency: every generated intervention carries an AI disclosure from the moment it is generated. It reads "draft, not yet reviewed" until a named person approves it, and "human-reviewed" only after that
 - Source-first methodology: no source below a defined authority threshold (REPUTABLE_MEDIA) is cited, and citations enforce at most one source per domain with at least two source classes per intervention
 - EU AI Act Article 14 compliance (human oversight) with systematic audit logging
 - No covert operations, no astroturfing, no undisclosed automation

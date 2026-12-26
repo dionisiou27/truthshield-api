@@ -69,7 +69,7 @@ demo can show therefore depends on what the LLM call can reach:
 
 | Mode | Configuration | What the audience sees |
 |------|---------------|------------------------|
-| **A — Online** | `OPENAI_API_KEY` set, internet available | Full pipeline: verdict, confidence, Guardian response, live sources |
+| **A — Online** | `OPENAI_API_KEY` set, internet available | Full pipeline: verdict, rating level, Guardian response, live sources |
 | **B — Offline, local model** | `OPENAI_BASE_URL` → local server (Ollama, LM Studio, vLLM) | Full pipeline; sources limited to the built-in institutional set |
 | **C — No LLM** | no usable key / no reachable endpoint | `/health` reports `degraded`, the endpoint returns sources but **no verdict** and the placeholder "Response generation temporarily unavailable" |
 

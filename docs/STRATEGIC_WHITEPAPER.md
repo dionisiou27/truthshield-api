@@ -209,9 +209,9 @@ Meme-format counter-content (concept generation + templated rendering, watermark
 
 **Academic programme (stable assets).** Pre-registered evaluation (osf.io/95jm2, 3 April 2026; 1,247 claims, two-phase design). Design-science architecture paper available as SocArXiv preprint (osf.io/preprints/socarxiv/37bvc_v1). Three papers — on algorithmic visibility ("Back Into the Cave"), the DSR architecture ("Closing the Visibility Gap"), and the design inversions ("Inverting the Machine") — are in the peer-review pipeline alongside conference submissions (IWC Scholars Colloquium, bidt, DSI Zürich). Live review states are tracked outside this document.
 
-**Founding team.** Dionysios Andres (Founder & CEO; 25+ years counter-disinformation practice from 1990s IRC forums to AI-enabled intervention systems; enterprise IT senior project management; Impact MBA, Tomorrow University; Phylax project coordinator). Omid Townsend (Co-Founder, LOI March 2026; PhD War Studies, King's College London; former Senior Threat Advisor, Mandiant/Google; former Senior Advisor, Rapid7; US Army Intelligence Reserves).
+**Founding team.** Dionysios Andres (Founder & CEO; informal moderation against disinformation since the late-1990s IRC era, systematic project work since 2025; enterprise IT senior project management; Impact MBA, Tomorrow University; initiator of the Phylax consortium, which Tomorrow University coordinates). Omid Townsend (Co-Founder, LOI March 2026; PhD War Studies, King's College London; former Senior Threat Advisor, Mandiant/Google; former Senior Advisor, Rapid7; US Army Intelligence Reserves).
 
-**Advisory board.** Tea Tutberidze (PhD cand. War Studies KCL; co-founder of Kmara; post-Soviet democratisation under Russian interference) · Goran Georgiev (Senior Analyst, CSD Sofia; FIMI, media capture) · Steve Mullen (Sequoralab; impact business-model strategy, investment readiness). Theoretical framework draws on published work of Traberg (Cambridge, 2025); reference-only, no formal cooperation.
+**Theoretical sources.** The framework draws on published work of Traberg (Cambridge, 2025); reference-only, no formal cooperation.
 
 ---
 
@@ -234,10 +234,10 @@ The B2C community is deliberately **not** a revenue pillar: it is the flywheel a
 Q3: DEMOCRACY-08 resubmission (23 Sept) · consortium finalised as node topology · pre-seed (€600k) · production hardening of the prototype (rate limiting, retry logic, circuit breakers, caching layer, Tier-A feed expansion). Q4: MVP live on TikTok with the first node (DE) · 1,000 verified, reproducible interventions · semi-automated response queue with HITL approval workflow · engagement snapshots (1h/6h/24h) · education layer 1.0 · B2C community beta.
 
 **2027 · Multi-node scaling and learning-loop activation.**
-H1: learning loop live (online bandit updates, drift detection, weekly red-team testing) · median response < 20 min end-to-end, HITL approval ≥ 95 % · **TRL 5** demonstrated in relevant environment · multilingual expansion · nodes two and three (PL, RO target) · Horizon project operational if funded · community 1,000+ active counter-speakers. H2: 2–3 institutional pilots · MRR ≥ €30k · DSA/AI-Act compliance pack verified · Trusted Flagger status · diaspora pilots (Russian-/Turkish-speaking populations in the EU) · first cross-node operational drill.
+H1: learning loop live (online bandit updates, drift detection, weekly red-team testing) · median response < 20 min end-to-end, every reply approved by a person, draft approval rate ≥ 95 % · **TRL 5** demonstrated in relevant environment · multilingual expansion · nodes two and three (PL, RO target) · Horizon project operational if funded · community 1,000+ active counter-speakers. H2: 2–3 institutional pilots · MRR ≥ €30k · DSA/AI-Act compliance pack verified · Trusted Flagger status · diaspora pilots (Russian-/Turkish-speaking populations in the EU) · first cross-node operational drill.
 
 **2028 · Consolidation and mesh maturity.**
-3–5 paying customers · ARR €0.3–0.6M · **TRL 6** (system prototype demonstrated in operational environment) · routine interventions automated with human oversight for edge cases · multi-platform (TikTok, X, YouTube, Instagram, messaging) · community 10,000+ · five or more active nodes across CEE, Southern Europe, BENELUX · European foundation or public-private structure for the mesh · blueprint presentation at international forums.
+3–5 paying customers · ARR €0.3–0.6M · **TRL 6** (system prototype demonstrated in operational environment) · human approval for every intervention, with claim-level review to keep pace · multi-platform (TikTok, X, YouTube, Instagram, messaging) · community 10,000+ · five or more active nodes across CEE, Southern Europe, BENELUX · European foundation or public-private structure for the mesh · blueprint presentation at international forums.
 
 ---
 
