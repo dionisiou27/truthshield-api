@@ -104,6 +104,7 @@ async def list_formats():
 class PublishEnqueueRequest(BaseModel):
     content: Dict
     verified: bool = False
+    approved_by: str = ""  # name or ID of the person who approved the reply
 
 
 @router.post("/publish/enqueue")
@@ -112,7 +113,9 @@ async def publish_enqueue(body: PublishEnqueueRequest):
         return {"auto_post_enabled": False, "queued": False}
     if not body.verified:
         return {"auto_post_enabled": True, "queued": False, "reason": "not_verified"}
-    entry = publish_queue.enqueue({"content": body.content, "verified": True})
+    if not body.approved_by.strip():
+        return {"auto_post_enabled": True, "queued": False, "reason": "no_human_approval"}
+    entry = publish_queue.enqueue({"content": body.content, "verified": True}, approved_by=body.approved_by)
     return {"queued": True, "entry": entry}
 
 @router.get("/publish/queue")

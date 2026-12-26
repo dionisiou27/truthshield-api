@@ -5,7 +5,7 @@ from datetime import datetime
 
 
 class PublishQueue:
-    """File-backed publish queue for auto-posts (mock processing)."""
+    """File-backed queue for replies a person has approved (mock, nothing is posted)."""
 
     def __init__(self, path: str = "demo_data/publish_queue.json") -> None:
         self.path = Path(path)
@@ -25,12 +25,17 @@ class PublishQueue:
     def list(self) -> List[Dict]:
         return self._read().get("items", [])
 
-    def enqueue(self, item: Dict) -> Dict:
+    def enqueue(self, item: Dict, approved_by: str) -> Dict:
+        """Queue an approved reply. Raises ValueError without a named reviewer."""
+        reviewer = (approved_by or "").strip()
+        if not reviewer:
+            raise ValueError("Nothing is queued without a named human reviewer.")
         obj = self._read()
         entry = {
             "id": f"q_{int(datetime.utcnow().timestamp()*1000)}",
             "status": "queued",
             "created_at": datetime.utcnow().isoformat(),
+            "approved_by": reviewer,
             "item": item,
         }
         obj["items"].append(entry)

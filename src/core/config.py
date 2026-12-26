@@ -73,7 +73,8 @@ class Settings(BaseSettings):
     qa_low_score_threshold: float = 5.0
     qa_high_spread_projected_reach: int = 20000
 
-    # Edge automation (auto-post)
+    # Publish queue for approved replies. Even when enabled, nothing is queued
+    # without a named human reviewer.
     auto_post_enabled: bool = False
 
     # Transparency & Legal

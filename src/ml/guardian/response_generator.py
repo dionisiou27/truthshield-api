@@ -41,7 +41,7 @@ class GuardianResponse(BaseModel):
     source_line: str
     constraints: Dict
 
-    # AI disclosure (every intervention is declared AI-assisted, human-reviewed)
+    # AI disclosure (draft label until a named person approves the text)
     ai_disclosure: str = ""
 
     # Hard diversity constraint outcome — when True, min-2-classes / 1-per-domain

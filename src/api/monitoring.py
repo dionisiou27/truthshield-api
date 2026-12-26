@@ -17,6 +17,7 @@ from src.core.qa import QASampler
 from src.core.coordinated_behavior import CoordinatedBehaviorDetector
 from src.core.publish import PublishQueue
 from src.core.config import settings
+from src.core.constraints import mark_human_reviewed
 from src.core.audit import AuditLog
 from random import random
 
@@ -141,7 +142,7 @@ class PipelineItem(BaseModel):
     avg_analyst_seconds: Optional[float] = None
     salary_rate_per_hour: Optional[float] = None
     client_max_cpr: Optional[float] = None
-    # Auto-post integration
+    # Informational flag from the source system. It never triggers publication.
     verified: Optional[bool] = None
 
 class RouteDecision(BaseModel):
@@ -414,12 +415,8 @@ async def pipeline_route(items: List[PipelineItem]):
                 "author_username": base.get("author_username"),
             })
 
-        # Edge automation: enqueue verified items if enabled and action is HITL/SEMI
-        if settings.auto_post_enabled and base.get("verified") and action in ("ALERT_HITL", "SEMI_HITL"):
-            publisher.enqueue({
-                "action": action,
-                "content": base,
-            })
+        # Routing never queues anything for publication. Only an analyst's
+        # approval in /triage/action does.
 
         decisions.append(RouteDecision(
             action=action,
@@ -574,6 +571,7 @@ class TriageActionRequest(BaseModel):
     sources: Optional[List[Dict]] = None
     enqueue_avatar: Optional[bool] = True
     verified: Optional[bool] = True
+    language: str = "en"  # used only if the text carries no disclosure yet
 
 class TriageActionResponse(BaseModel):
     ok: bool
@@ -643,22 +641,30 @@ async def triage_batch(items: List[TriageItemRequest]):
 
 @router.post("/triage/action", response_model=TriageActionResponse)
 async def triage_action(body: TriageActionRequest):
+    if body.action == "approve" and not body.analyst.strip():
+        raise HTTPException(status_code=422, detail="Approval needs a named analyst.")
+
+    # Only an approval turns the draft label into "human-reviewed".
+    text = body.template_text
+    if body.action == "approve" and text:
+        text = mark_human_reviewed(text, reviewer=body.analyst, language=body.language)
+
     # Build clipboard-ready text if approving or editing
     queued = False
     clipboard = None
-    if body.action in ("approve", "edit") and body.template_text:
+    if body.action in ("approve", "edit") and text:
         srcs = body.sources or []
         links = "\n".join([f"- {s.get('title','Source')}: {s.get('url','')}" for s in srcs[:5]])
-        clipboard = f"{body.template_text}\n\nSources:\n{links}" if links else body.template_text
+        clipboard = f"{text}\n\nSources:\n{links}" if links else text
 
     # Optionally enqueue for avatar publish on approve
     if settings.auto_post_enabled and body.action == "approve" and body.enqueue_avatar and body.verified:
         publisher.enqueue({
             "content_id": body.content_id,
-            "template_text": body.template_text,
+            "template_text": text,
             "sources": body.sources or [],
             "verified": True,
-        })
+        }, approved_by=body.analyst)
         queued = True
 
     # Audit record

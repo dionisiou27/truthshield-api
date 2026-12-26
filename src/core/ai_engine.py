@@ -62,7 +62,9 @@ class Source(BaseModel):
 class FactCheckResult(BaseModel):
     """Fact-checking analysis result"""
     is_fake: bool
-    # confidence is Optional: null means "no verdict issued" (e.g. analysis
+    # confidence is a fixed level assigned by rule, not a measured probability.
+    # Show it as low / medium / high, never as a percentage.
+    # It is Optional: null means "no verdict issued" (e.g. analysis
     # unavailable). 0.0 would wrongly mean "certainly false".
     confidence: Optional[float] = None
     explanation: str
@@ -1577,7 +1579,7 @@ The claim is part of a coordinated narrative campaign.
             else [f"#{company}Facts", "#TruthShield"]
         )
 
-        # Every intervention is declared AI-assisted / human-reviewed.
+        # Declared as AI-assisted. Labelled a draft until a named person approves it.
         text = append_ai_disclosure(text, language)
 
         return AIInfluencerResponse(
@@ -1946,7 +1948,7 @@ The claim is part of a coordinated narrative campaign.
             
             response_text = response.choices[0].message.content
 
-            # Every intervention is declared AI-assisted / human-reviewed.
+            # Declared as AI-assisted. Labelled a draft until a named person approves it.
             response_text = append_ai_disclosure(response_text, language)
 
             # Determine hashtags
