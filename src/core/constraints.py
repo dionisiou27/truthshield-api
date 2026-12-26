@@ -143,18 +143,50 @@ class NegativeSignals(metaclass=_ImmutableMeta):
 # =============================================================================
 # AI DISCLOSURE - Every intervention is declared as AI-assisted
 # =============================================================================
+# Two states. A generated text is a draft and says so. "human-reviewed" is set
+# only by mark_human_reviewed(), after a named person has approved the text.
 
+AI_DISCLOSURE_DRAFT_DE: Final[str] = "🤖 KI-gestützt · Entwurf, noch nicht geprüft"
+AI_DISCLOSURE_DRAFT_EN: Final[str] = "🤖 AI-assisted · draft, not yet reviewed"
 AI_DISCLOSURE_DE: Final[str] = "🤖 KI-gestützt · menschlich geprüft"
 AI_DISCLOSURE_EN: Final[str] = "🤖 AI-assisted · human-reviewed"
 
+_DRAFT_TO_REVIEWED: Final[Dict[str, str]] = {
+    AI_DISCLOSURE_DRAFT_DE: AI_DISCLOSURE_DE,
+    AI_DISCLOSURE_DRAFT_EN: AI_DISCLOSURE_EN,
+}
 
-def get_ai_disclosure(language: str) -> str:
-    """Return the AI disclosure string for the given language (DE/EN)."""
-    return AI_DISCLOSURE_DE if (language or "en").lower().startswith("de") else AI_DISCLOSURE_EN
+
+def get_ai_disclosure(language: str, reviewed: bool = False) -> str:
+    """Return the AI disclosure for the given language (DE/EN).
+
+    The default is the draft label, because generated text has not been
+    reviewed by anyone yet.
+    """
+    if (language or "en").lower().startswith("de"):
+        return AI_DISCLOSURE_DE if reviewed else AI_DISCLOSURE_DRAFT_DE
+    return AI_DISCLOSURE_EN if reviewed else AI_DISCLOSURE_DRAFT_EN
+
+
+def mark_human_reviewed(text: str, reviewer: str, language: str = "en") -> str:
+    """Replace the draft label with the reviewed label.
+
+    Call this only from an approval step. Raises ValueError without a named
+    reviewer, so no text can claim a review that nobody did.
+    """
+    if not (reviewer or "").strip():
+        raise ValueError("A named reviewer is required to label a text as human-reviewed.")
+    body = (text or "").rstrip()
+    for draft, reviewed in _DRAFT_TO_REVIEWED.items():
+        body = body.replace(draft, reviewed)
+    if any(label in body for label in _DRAFT_TO_REVIEWED.values()):
+        return body
+    label = get_ai_disclosure(language, reviewed=True)
+    return f"{body}\n\n{label}" if body else label
 
 
 def append_ai_disclosure(text: str, language: str, max_chars: int = 0) -> str:
-    """Append the AI disclosure to a generated response.
+    """Append the draft disclosure to a generated response.
 
     - Language-aware (DE/EN).
     - Idempotent: never appends twice if the disclosure is already present.
@@ -165,7 +197,7 @@ def append_ai_disclosure(text: str, language: str, max_chars: int = 0) -> str:
     body = (text or "").rstrip()
 
     # Idempotency: disclosure already present
-    if disclosure in body or AI_DISCLOSURE_DE in body or AI_DISCLOSURE_EN in body:
+    if any(label in body for pair in _DRAFT_TO_REVIEWED.items() for label in pair):
         return body
 
     separator = "\n\n"

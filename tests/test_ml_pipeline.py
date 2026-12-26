@@ -36,7 +36,8 @@ from src.core.constraints import (
     ImmutableConstraints as CoreImmutableConstraints,
     NegativeSignals as CoreNegativeSignals,
     AI_DISCLOSURE_DE, AI_DISCLOSURE_EN,
-    get_ai_disclosure, append_ai_disclosure,
+    AI_DISCLOSURE_DRAFT_DE, AI_DISCLOSURE_DRAFT_EN,
+    get_ai_disclosure, append_ai_disclosure, mark_human_reviewed,
     verify_source_weights_integrity, compute_source_weights_hash,
 )
 from src.core.content_templates import claim_vs_proof_script, investigative_thread
@@ -760,31 +761,58 @@ class TestRewardWeightRuntimeValidation:
 class TestAIDisclosure:
 
     def test_helper_language_select(self):
-        assert get_ai_disclosure("de") == AI_DISCLOSURE_DE
-        assert get_ai_disclosure("en") == AI_DISCLOSURE_EN
-        assert get_ai_disclosure("de-DE") == AI_DISCLOSURE_DE
+        assert get_ai_disclosure("de") == AI_DISCLOSURE_DRAFT_DE
+        assert get_ai_disclosure("en") == AI_DISCLOSURE_DRAFT_EN
+        assert get_ai_disclosure("de-DE") == AI_DISCLOSURE_DRAFT_DE
+        assert get_ai_disclosure("de", reviewed=True) == AI_DISCLOSURE_DE
+        assert get_ai_disclosure("en", reviewed=True) == AI_DISCLOSURE_EN
 
     def test_append_idempotent(self):
         once = append_ai_disclosure("Hello.", "en")
         twice = append_ai_disclosure(once, "en")
         assert once == twice
-        assert once.count(AI_DISCLOSURE_EN) == 1
+        assert once.count(AI_DISCLOSURE_DRAFT_EN) == 1
+
+    def test_generated_text_never_claims_review(self):
+        for lang in ("de", "en"):
+            out = append_ai_disclosure("Text.", lang)
+            assert AI_DISCLOSURE_DE not in out
+            assert AI_DISCLOSURE_EN not in out
+
+    def test_reviewed_label_replaces_draft_label(self):
+        for lang, draft, reviewed in (
+            ("de", AI_DISCLOSURE_DRAFT_DE, AI_DISCLOSURE_DE),
+            ("en", AI_DISCLOSURE_DRAFT_EN, AI_DISCLOSURE_EN),
+        ):
+            out = mark_human_reviewed(append_ai_disclosure("Text.", lang), reviewer="A. Analyst")
+            assert out.count(reviewed) == 1
+            assert draft not in out
+            assert mark_human_reviewed(out, reviewer="A. Analyst") == out
+            assert append_ai_disclosure(out, lang) == out
+
+    def test_reviewed_label_is_added_if_missing(self):
+        assert mark_human_reviewed("Text.", reviewer="A. Analyst", language="de").endswith(AI_DISCLOSURE_DE)
+
+    @pytest.mark.parametrize("reviewer", ["", "   ", None])
+    def test_reviewed_label_needs_a_named_reviewer(self, reviewer):
+        with pytest.raises(ValueError):
+            mark_human_reviewed("Text.", reviewer=reviewer)
 
     def test_append_protects_disclosure_under_budget(self):
         long_body = "x" * 1000
         out = append_ai_disclosure(long_body, "en", max_chars=60)
-        assert AI_DISCLOSURE_EN in out
+        assert AI_DISCLOSURE_DRAFT_EN in out
         assert len(out) <= 60
 
     def test_content_template_claim_vs_proof(self):
         s = claim_vs_proof_script("claim", [{"title": "T", "url": "u"}], language="en")
-        assert s["ai_disclosure"] == AI_DISCLOSURE_EN
-        assert AI_DISCLOSURE_EN in str(s["beats"])
+        assert s["ai_disclosure"] == AI_DISCLOSURE_DRAFT_EN
+        assert AI_DISCLOSURE_DRAFT_EN in str(s["beats"])
 
     def test_content_template_investigative_thread(self):
         t = investigative_thread("topic", ["f1"], [{"title": "T", "url": "u"}], language="de")
-        assert t["ai_disclosure"] == AI_DISCLOSURE_DE
-        assert AI_DISCLOSURE_DE in t["thread"]
+        assert t["ai_disclosure"] == AI_DISCLOSURE_DRAFT_DE
+        assert AI_DISCLOSURE_DRAFT_DE in t["thread"]
 
     def test_response_generator_carries_disclosure(self, tmp_path):
         from src.ml.guardian.response_generator import GuardianResponseGenerator
@@ -800,7 +828,7 @@ class TestAIDisclosure:
                                 source_class=SourceClass.PRIMARY_INSTITUTION),
             ],
         )
-        assert resp.ai_disclosure in (AI_DISCLOSURE_DE, AI_DISCLOSURE_EN)
+        assert resp.ai_disclosure in (AI_DISCLOSURE_DRAFT_DE, AI_DISCLOSURE_DRAFT_EN)
         assert resp.constraints["ai_disclosure"] == resp.ai_disclosure
 
     def test_ai_engine_degraded_fallback_has_disclosure(self):
@@ -817,8 +845,82 @@ class TestAIDisclosure:
         )
         en = engine._build_degraded_fallback(fc, "GuardianAvatar", "en")
         de = engine._build_degraded_fallback(fc, "GuardianAvatar", "de")
-        assert AI_DISCLOSURE_EN in en.response_text
-        assert AI_DISCLOSURE_DE in de.response_text
+        assert AI_DISCLOSURE_DRAFT_EN in en.response_text
+        assert AI_DISCLOSURE_DRAFT_DE in de.response_text
+
+
+class TestNothingPublishesWithoutAPerson:
+    """The publish queue takes approved replies only, and only with a name."""
+
+    @pytest.fixture
+    def queue(self, tmp_path):
+        from src.core.publish import PublishQueue
+        return PublishQueue(path=str(tmp_path / "queue.json"))
+
+    @pytest.mark.parametrize("reviewer", ["", "   ", None])
+    def test_queue_refuses_without_reviewer(self, queue, reviewer):
+        with pytest.raises(ValueError):
+            queue.enqueue({"content": "x"}, approved_by=reviewer)
+        assert queue.list() == []
+
+    def test_queue_records_reviewer(self, queue):
+        entry = queue.enqueue({"content": "x"}, approved_by="A. Analyst")
+        assert entry["approved_by"] == "A. Analyst"
+        assert queue.list()[0]["approved_by"] == "A. Analyst"
+
+    def test_enqueue_endpoint_needs_approval_even_when_enabled(self, queue, monkeypatch):
+        import asyncio
+        from src.api import content
+        monkeypatch.setattr(content, "publish_queue", queue)
+        monkeypatch.setattr(content.settings, "auto_post_enabled", True)
+        request = content.PublishEnqueueRequest(content={"text": "x"}, verified=True)
+        out = asyncio.run(content.publish_enqueue(request))
+        assert out == {"auto_post_enabled": True, "queued": False, "reason": "no_human_approval"}
+        assert queue.list() == []
+
+    @pytest.fixture
+    def monitoring(self, queue, tmp_path, monkeypatch):
+        import importlib.util
+        import types
+        if importlib.util.find_spec("tweepy") is None:  # not installed in CI
+            monkeypatch.setitem(sys.modules, "tweepy", types.ModuleType("tweepy"))
+        from src.api import monitoring
+        from src.core.audit import AuditLog
+        monkeypatch.setattr(monitoring, "publisher", queue)
+        monkeypatch.setattr(monitoring, "auditor", AuditLog(path=str(tmp_path / "audit.jsonl")))
+        monkeypatch.setattr(monitoring.settings, "auto_post_enabled", True)
+        return monitoring
+
+    def test_approval_sets_label_and_reviewer(self, monitoring, queue):
+        import asyncio
+        body = monitoring.TriageActionRequest(
+            content_id="c1", action="approve", analyst="A. Analyst", time_spent_seconds=87,
+            template_text=append_ai_disclosure("Antwort.", "de"),
+        )
+        out = asyncio.run(monitoring.triage_action(body))
+        assert out.queued is True
+        assert AI_DISCLOSURE_DE in out.clipboard_text
+        assert AI_DISCLOSURE_DRAFT_DE not in out.clipboard_text
+        assert queue.list()[0]["approved_by"] == "A. Analyst"
+
+    def test_edit_keeps_draft_label_and_queues_nothing(self, monitoring, queue):
+        import asyncio
+        body = monitoring.TriageActionRequest(
+            content_id="c1", action="edit", analyst="A. Analyst", time_spent_seconds=10,
+            template_text=append_ai_disclosure("Antwort.", "de"),
+        )
+        out = asyncio.run(monitoring.triage_action(body))
+        assert AI_DISCLOSURE_DRAFT_DE in out.clipboard_text
+        assert queue.list() == []
+
+    def test_approval_without_a_name_is_rejected(self, monitoring, queue):
+        import asyncio
+        body = monitoring.TriageActionRequest(
+            content_id="c1", action="approve", analyst=" ", time_spent_seconds=1, template_text="x",
+        )
+        with pytest.raises(monitoring.HTTPException):
+            asyncio.run(monitoring.triage_action(body))
+        assert queue.list() == []
 
 
 # ============================================================================
@@ -851,7 +953,7 @@ class TestDegradedModeReporting:
 
     def test_degraded_fallback_flags(self, engine):
         from src.core.ai_engine import FactCheckResult
-        from src.core.constraints import AI_DISCLOSURE_EN
+        from src.core.constraints import AI_DISCLOSURE_DRAFT_EN
         fc = FactCheckResult(
             is_fake=False, confidence=None, explanation="x",
             category="analysis_unavailable", sources=[], processing_time_ms=1,
@@ -860,7 +962,7 @@ class TestDegradedModeReporting:
                                                degradation_reason="llm_unavailable")
         assert resp.degraded is True
         assert resp.degradation_reason == "llm_unavailable"
-        assert AI_DISCLOSURE_EN in resp.response_text  # disclosure still present
+        assert AI_DISCLOSURE_DRAFT_EN in resp.response_text  # disclosure still present
 
     def test_real_response_not_degraded_flagged(self, engine):
         """The honest API flag: degraded fallback => ai_response_generated false."""

@@ -668,7 +668,7 @@ ToneVariant.WITTY  # Conspiracy-adjacent → WITTY tone
 **Mitigation:**
 - RiskLevel integration: HIGH/CRITICAL → FACTUAL tone only
 - ClaimType filters: HATE_DEHUMANIZATION → no humor
-- Manual review queue for edge cases
+- Manual review before every publication, four-eyes review for edge cases
 
 ### 9.3 Risk: Source Misrepresentation
 

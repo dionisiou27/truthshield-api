@@ -1,5 +1,39 @@
 # CHANGELOG
 
+## 2026-12-26
+
+### Public repository aligned with the project's red lines
+
+A person approves every reply, and every label states what is true at that
+moment. The code, the demo and the documents now say the same.
+
+#### Fixed
+- **Demo verdict display** (`docs/index.html`). Claims rated `misinformation`,
+  the strongest false verdict, were shown with a green dot and the word
+  "Verified". They are now shown as false. A high rating level alone no longer
+  counts as true.
+- **Disclosure label** (`src/core/constraints.py`). Generated text was labelled
+  "human-reviewed" before anyone had reviewed it. It now reads "draft, not yet
+  reviewed". `mark_human_reviewed()` sets the reviewed label and needs a named
+  reviewer.
+
+#### Changed
+- **Publish queue** (`src/core/publish.py`, `src/api/content.py`,
+  `src/api/monitoring.py`). Nothing is queued without a named human reviewer,
+  even when `auto_post_enabled` is set. Routing no longer queues anything.
+- **Demo rating**. The page shows low, medium or high instead of a percentage,
+  because the levels are assigned by rule and not measured.
+- **README and whitepaper**. Founder background, advisory list, proposal status
+  and the 2028 roadmap corrected.
+
+#### Removed
+- Outdated 2025 planning notes (`STRATEGY/`, except the technical roadmap) and
+  old sales demos (`src/QUICK-START.md`, `scripts/demo_script.py`,
+  `scripts/streamlit_app.py`, `scripts/create_strategy.ps1`). They predate the
+  current red lines and described ideas the project has ruled out, such as
+  automatic posting and profiling of users. Figures in the sales demos were
+  placeholders, not measurements.
+
 ## 2026-06-10
 
 ### Paper-Code Alignment & Hygiene
