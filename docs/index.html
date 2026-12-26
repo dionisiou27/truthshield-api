@@ -1309,22 +1309,33 @@
             let verdictColor = 'bg-yellow-400';
             let verdictText = 'Needs Verification';
             const confidenceNum = hasConfidence ? confidence : 0;
+            const cat = category.toLowerCase();
+            const isFalse = factCheck.is_fake === true
+                || ['false', 'misleading', 'misinformation'].some(word => cat.includes(word));
 
             if (degraded) {
                 // Neutral state: analysis unavailable — issue no verdict, no percentage.
                 verdictColor = 'bg-gray-400';
                 verdictText = (lang === 'de') ? 'Analyse nicht verfügbar' : 'Analysis Unavailable';
-            } else if (category.toLowerCase().includes('false') || category.toLowerCase().includes('misleading')) {
+            } else if (isFalse) {
                 verdictColor = 'bg-red-500';
                 verdictText = confidenceNum >= 80 ? 'False' : 'Likely False';
-            } else if (category.toLowerCase().includes('true') || category.toLowerCase().includes('verified') || confidenceNum >= 80) {
+            } else if (cat.includes('true') || cat.includes('verified')) {
+                // A high level alone never means "true". Only the category does.
                 verdictColor = 'bg-green-500';
                 verdictText = confidenceNum >= 90 ? 'Verified' : 'Likely True';
             } else if (confidenceNum >= 60) {
                 verdictColor = 'bg-blue-400';
                 verdictText = 'Under Review';
             }
-            const confidenceDisplay = hasConfidence ? `${confidence}%` : '–';
+            // The engine assigns fixed levels by rule. They are not measured
+            // probabilities, so the page shows a word and never a percentage.
+            const levels = (lang === 'de') ? ['niedrig', 'mittel', 'hoch'] : ['low', 'medium', 'high'];
+            const confidenceDisplay = !hasConfidence ? '–'
+                : confidence >= 85 ? levels[2]
+                : confidence >= 70 ? levels[1]
+                : levels[0];
+            const confidenceLabel = (lang === 'de') ? 'KI-Einstufung, nicht gemessen' : 'AI rating, not measured';
 
             resultEl.innerHTML = `
                 <div class="flex items-center gap-3 mb-4">
@@ -1337,7 +1348,7 @@
                 <div class="grid grid-cols-3 gap-4 mb-4 text-center">
                     <div class="bg-white border border-gray-200 rounded-lg p-3">
                         <div class="text-2xl font-bold text-primary">${confidenceDisplay}</div>
-                        <div class="text-xs text-paragraph">Confidence</div>
+                        <div class="text-xs text-paragraph">${confidenceLabel}</div>
                     </div>
                     <div class="bg-white border border-gray-200 rounded-lg p-3">
                         <div class="text-sm font-bold text-primary">${escapeHtml(category)}</div>
