@@ -5,6 +5,7 @@ import logging
 from datetime import datetime
 
 from src.core.detection import TruthShieldDetector, DetectionResult, CompanyFactCheckRequest
+from src.core.language import detect_language
 from src.services.ocr_service import extract_text_from_image
 
 logger = logging.getLogger(__name__)
@@ -35,14 +36,6 @@ SUPPORTED_COMPANIES = BASE_COMPANIES + AVATAR_COMPANIES
 def normalize_company(value: str) -> str:
     return AVATAR_ALIAS_MAP.get(value, value)
 
-
-# Simple heuristic language hint
-def detect_language(text: str) -> str:
-    text_lower = (text or "").lower()
-    german_markers = [" der ", " die ", " das ", " nicht ", " ist ", " und ", " mit ", "für", "oder", "kein", "hallo", "ß", "ä", "ö", "ü"]
-    if any(marker in text_lower for marker in german_markers):
-        return "de"
-    return "en"
 
 # Legacy request models (backward compatibility)
 class TextDetectionRequest(BaseModel):

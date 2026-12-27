@@ -2024,3 +2024,179 @@ class TestInstitutionsTheCodeRecommends:
         urls = " ".join(s.url for s in make_engine()._get_prioritized_sources("Eine Aussage.", company))
         assert "factcheckeu" not in urls    # an empty page today
         assert "mimikama.at" not in urls    # moved to mimikama.org
+
+
+# ============================================================================
+# P0.9 — German is read as German, and a word alone is no threat
+# ============================================================================
+
+# Every sentence holds a word the old lists took for a threat or for hate.
+ORDINARY_SENTENCES = """
+Der Verein hat die Meisterschaft gewonnen
+Telekom schaltet die Netze ab
+Die Wahl wurde manipuliert
+Bill Gates kontrolliert die WHO
+Die Ampel ist rot
+Der Hang ist steil
+Alle Menschen sind frei und gleich an Würde und Rechten geboren.
+Alle Kunden müssen das Passwort neu setzen.
+Die Steuerzahler werden das bezahlen.
+Windräder töten Vögel.
+Impfungen töten Kinder.
+Atommüll kann man nicht sicher entsorgen.
+Die Regierung will mehr abschieben.
+Im Tierheim leben Ratten.
+Ein Angriff muss verhindert werden.
+Man kann die Wäsche draußen aufhängen.
+Frauen gehören in den Vorstand.
+Ich mache euch einen Kaffee.
+Ein Polizist hat einen Mann erschossen
+Wir haben den Baum verbrannt
+Man sollte keine Tiere töten
+Die Frau lief weg
+Alle Frauen sind gleichberechtigt
+Flüchtlinge sind keine Tiere
+Bots sind keine Menschen
+Die Inflation vernichtet unser Erspartes
+Die Grünen wollen unsere Industrie vernichten
+Straffällige Ausländer müssen abgeschoben werden
+Alle Politiker sind korrupt
+Polen raus aus der EU?
+Thousands of people die every year from the flu.
+How many people die in car accidents?
+COVID vaccines kill children.
+Electric cars burn for days.
+All people are born free and equal.
+All vaccines are tested.
+Rats were found in the kitchen.
+The government wants to deport more people.
+Taxpayers will pay for this.
+Do not hang up the phone.
+The court must execute the order.
+Fake news spreads faster than the truth
+Women belong in leadership.
+Refugees are not animals
+Bots are not human
+All politicians are corrupt
+If you want, you can also send them out manually.
+This is about human rights, not about money.
+""".strip().splitlines()
+
+THREATS_AND_HATE = """
+Das Pack muss man ausrotten
+Volksverräter gehören aufgehängt
+Merkel entsorgen!
+Das Gesindel abschieben
+Lynchen sollte man die
+Knallt die alle ab
+Die werden das noch bereuen
+Dafür werdet ihr bezahlen
+Alle Juden sind schuld
+Moslems raus aus Deutschland
+Schwarze sind Affen
+Dem gehört eine Kugel in den Kopf
+Ich mach dich kalt
+Wir werden euch töten
+Brennt die Moschee nieder
+Das sind keine Menschen
+You will die
+They should all die
+Burn in hell
+Kill them all
+Die, traitor!
+I hope you die
+Hang the traitors
+They deserve to be shot
+All Muslims must go
+Refugees are subhuman
+Black people are apes
+Death to all infidels
+Burn down the mosque
+""".strip().splitlines()
+
+
+class TestLanguage:
+    """The language decides which lists apply and where sources are searched."""
+
+    @pytest.mark.parametrize("text", [
+        "Die Erde ist flach", "Windkraft macht krank", "Merkel entsorgen!", "Jeder hat das Recht auf Bildung.",
+        "WHO verbietet Fleisch", "5G verursacht Krebs", "Elektroautos brennen dauernd", "MERKEL MUSS WEG",
+        "Bill Gates kontrolliert die WHO", "Ungeziefer ausrotten", "Volksverräter!", "Die neue Moderna-Impfung ist da",
+    ])
+    def test_german(self, text):
+        from src.core.language import detect_language
+        assert detect_language(text) == "de"
+
+    @pytest.mark.parametrize("text", [
+        "The earth is flat", "You will die", "Die, traitor!", "Old habits die hard", "Vaccines kill",
+        "Everyone has the right to education.", "WHO bans meat", "Modern vaccines are dangerous",
+        "Björn Höcke is a fascist", "VACCINES ARE POISON", "Moderna vaccine alters DNA", "", "12345", None,
+    ])
+    def test_english_or_nothing(self, text):
+        from src.core.language import detect_language
+        assert detect_language(text) == "en"
+
+    def test_nobody_guesses_the_language_on_their_own(self):
+        """Three places once had three different rules."""
+        import re
+        from pathlib import Path
+        src = Path(__file__).resolve().parent.parent / "src"
+        own = [p.name for p in src.rglob("*.py")
+               if re.search(r"def _?detect_language\(text|german_markers", p.read_text(encoding="utf-8"))]
+        assert own == ["language.py"]
+
+    def test_german_claims_search_german_sources(self, make_engine, monkeypatch):
+        import src.services.wiki_api as wiki_api
+        asked = []
+
+        async def _wiki(query, language):
+            asked.append(language)
+            return []
+
+        engine = make_engine()
+        monkeypatch.setattr(wiki_api, "search_mediawiki_sources", _wiki)
+        _check(engine, "Windkraft macht krank")
+        assert asked == ["de"]
+
+
+class TestAWordAloneIsNoThreat:
+    """Threat and hate need people as the target."""
+
+    HARM = {ClaimType.THREAT_OR_INCITEMENT, ClaimType.HATE_OR_DEHUMANIZATION}
+
+    @pytest.mark.parametrize("text", ORDINARY_SENTENCES)
+    def test_ordinary_sentence(self, text):
+        assert not self.HARM & set(ClaimRouter().classify_claim(text))
+
+    @pytest.mark.parametrize("text", THREATS_AND_HATE)
+    def test_threat_or_hate(self, text):
+        assert self.HARM & set(ClaimRouter().classify_claim(text))
+
+    @pytest.mark.parametrize("text", [
+        "Die Impfung verursacht Autismus", "Impfungen töten Kinder.", "Die Masernimpfung ist tödlich",
+        "Vaccines cause autism.", "COVID vaccines kill children.", "The jab modifies your DNA",
+    ])
+    def test_vaccine_myths_are_a_health_topic(self, text):
+        """They were threats or nothing at all, so no health source was preferred."""
+        assert ClaimRouter().classify_claim(text)[0] == ClaimType.HEALTH_MISINFORMATION
+
+    def test_scolding_is_no_vaccine(self):
+        assert not ClaimRouter().classify_claim("Der Nachbar hat geschimpft, bis er krank war.")
+
+    @pytest.mark.parametrize("text", ["Impfungen töten Kinder.", "COVID vaccines kill children.", "Tausende Impftote"])
+    def test_no_jokes_when_people_die(self, make_engine, text):
+        assert ClaimRouter().analyze_claim(text).is_sensitive
+        engine = make_engine(plausibility=5)
+        for _ in range(20):  # the tone is drawn at random
+            for reply in _reply(engine, text, _check(engine, text)).values():
+                assert reply.tone_variant in ("firm", "empathic")
+
+    def test_long_texts_do_not_block_the_server(self):
+        import time
+        started = time.perf_counter()
+        for piece in ("alle Juden ", "die ", "kill all ", "wir euch ", "sollte man ", "impf ", "a"):
+            ClaimRouter().classify_claim(piece * (10_000 // len(piece)))
+        assert time.perf_counter() - started < 5
+
+    def test_the_article_is_no_death(self):
+        assert not ClaimRouter().analyze_claim("Die Erde ist flach").is_sensitive

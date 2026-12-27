@@ -28,6 +28,7 @@ from src.ml.guardian.source_ranker import (
     SourceRanker, SourceClass, SOURCE_CLASS_WEIGHTS, RETRIEVAL_ONLY_SOURCES,
 )
 from src.core.known_narratives import KnownNarrative, match_known_narrative
+from src.core.language import detect_language
 from src.core.personas import COMPANY_PERSONAS
 from src.core.source_selection import (
     MAX_NAMED_SOURCES, claim_topics, is_claim_specific, source_line, with_source_line,
@@ -803,16 +804,7 @@ The claim is part of a coordinated narrative campaign.
             if len(truncated_query) > 120:
                 truncated_query = truncated_query[:120]
 
-            # Detect language (very lightweight heuristic): 'de' if likely German, else 'en'
-            def _detect_language(text: str) -> str:
-                t = (text or "").lower()
-                german_markers = ["ä", "ö", "ü", "ß", " der ", " die ", " das ", " und ", " nicht ", " ist ", " mit "]
-                for m in german_markers:
-                    if m in t:
-                        return "de"
-                return "en"
-
-            detected_lang = _detect_language(truncated_query)
+            detected_lang = detect_language(truncated_query)
             logger.info(f"=== SEARCHING FOR: {truncated_query} (lang={detected_lang}) ===")
             
             # Check API availability
