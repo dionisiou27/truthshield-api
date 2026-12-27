@@ -1910,6 +1910,54 @@ class TestNoInventedDetection:
         assert (result.is_synthetic, result.confidence) == (None, None)
 
 
+class TestExpertBeatsLikes:
+    """A person who looked at the content decides, not the crowd."""
+
+    @pytest.fixture
+    def feedback(self, tmp_path, monkeypatch):
+        import asyncio
+        monkeypatch.chdir(tmp_path)  # the module opens its database on import
+        from src.api import ml_feedback
+        from src.core.ml_learning import TruthShieldMLSystem
+        system = TruthShieldMLSystem(str(tmp_path / "ml.db"))
+        monkeypatch.setattr(ml_feedback, "ml_system", system)
+        known_id = asyncio.run(system.record_fact_check(
+            "Eine Aussage", "de", "GuardianAvatar", "tiktok", True, 0.9, 0.0, [], "Antwort"))
+        monkeypatch.setattr(ml_feedback, "known_id", known_id, raising=False)
+        return ml_feedback
+
+    @staticmethod
+    def _likes(api, interaction_id, likes):
+        import asyncio
+        return asyncio.run(api.update_engagement_metrics(
+            api.EngagementUpdate(interaction_id=interaction_id, likes=likes)))
+
+    @staticmethod
+    def _expert(api, interaction_id, is_correct):
+        import asyncio
+        return asyncio.run(api.submit_expert_feedback(
+            api.ExpertFeedback(interaction_id=interaction_id, is_correct=is_correct)))
+
+    @pytest.mark.parametrize("is_correct,signal", [(False, "expert_corrected"), (True, "expert_verified")])
+    @pytest.mark.parametrize("likes", [1, 5000])
+    def test_likes_never_overwrite_the_expert(self, feedback, is_correct, signal, likes):
+        self._expert(feedback, feedback.known_id, is_correct)
+        assert self._likes(feedback, feedback.known_id, likes).learning_signal == signal
+        assert feedback.ml_system.logger.get_training_data()[0]["learning_signal"] == signal
+        assert feedback.ml_system.logger.get_training_data()[0]["likes"] == likes
+
+    def test_the_expert_overwrites_likes(self, feedback):
+        assert self._likes(feedback, feedback.known_id, 5000).learning_signal == "positive"
+        self._expert(feedback, feedback.known_id, False)
+        assert feedback.ml_system.logger.get_training_data()[0]["learning_signal"] == "expert_corrected"
+
+    def test_unknown_interaction_is_refused(self, feedback):
+        for call in (lambda: self._likes(feedback, "nope", 3), lambda: self._expert(feedback, "nope", True)):
+            with pytest.raises(feedback.HTTPException) as refused:
+                call()
+            assert refused.value.status_code == 404
+
+
 class TestEachRequestKeepsItsOwnData:
     """One engine serves many requests at the same time."""
 

@@ -34,6 +34,10 @@ class LearningSignal(Enum):
     EXPERT_CORRECTED = "expert_corrected"  # Expert provided correction
 
 
+# A person looked at the content. No number of likes overrides that.
+EXPERT_SIGNALS = (LearningSignal.EXPERT_VERIFIED.value, LearningSignal.EXPERT_CORRECTED.value)
+
+
 @dataclass
 class InteractionRecord:
     """Record of a single fact-check interaction"""
@@ -280,11 +284,26 @@ class InteractionLogger:
         logger.info(f"📝 Logged interaction {record.interaction_id}")
         return record.interaction_id
 
+    def _signal_of(self, cursor: sqlite3.Cursor, interaction_id: str) -> Optional[str]:
+        """The stored learning signal, or None when the interaction is unknown."""
+        row = cursor.execute(
+            "SELECT learning_signal FROM interactions WHERE interaction_id = ?", (interaction_id,)
+        ).fetchone()
+        return (row[0] or LearningSignal.NEUTRAL.value) if row else None
+
     def update_engagement(self, interaction_id: str, likes: int, replies: int,
-                         shares: int, top_comment: bool) -> None:
-        """Update engagement metrics for an interaction"""
+                         shares: int, top_comment: bool) -> Optional[str]:
+        """Update engagement metrics. Returns the stored learning signal.
+
+        An expert's verdict stays, whatever the numbers say. None means that the
+        interaction does not exist and nothing was stored.
+        """
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
+
+        if self._signal_of(cursor, interaction_id) is None:
+            conn.close()
+            return None
 
         # Calculate engagement score (weighted)
         engagement_score = (likes * 1.0 + replies * 2.0 + shares * 3.0 +
@@ -315,20 +334,29 @@ class InteractionLogger:
         else:
             learning_signal = LearningSignal.NEUTRAL.value
 
+        # The exception is part of the statement, so feedback that an expert
+        # gives at the same moment is safe too.
         cursor.execute("""
-            UPDATE interactions SET learning_signal = ? WHERE interaction_id = ?
-        """, (learning_signal, interaction_id))
+            UPDATE interactions SET learning_signal = ?
+            WHERE interaction_id = ? AND learning_signal NOT IN (?, ?)
+        """, (learning_signal, interaction_id, *EXPERT_SIGNALS))
+        learning_signal = self._signal_of(cursor, interaction_id)
 
         conn.commit()
         conn.close()
 
         logger.info(f"📊 Updated engagement for {interaction_id}: score={engagement_score:.2f}, signal={learning_signal}")
+        return learning_signal
 
     def add_expert_feedback(self, interaction_id: str, is_correct: bool,
-                           correction: Optional[str] = None) -> None:
-        """Add expert verification/correction"""
+                           correction: Optional[str] = None) -> Optional[str]:
+        """Add expert verification/correction. None = the interaction is unknown."""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
+
+        if self._signal_of(cursor, interaction_id) is None:
+            conn.close()
+            return None
 
         if is_correct:
             learning_signal = LearningSignal.EXPERT_VERIFIED.value
@@ -345,6 +373,7 @@ class InteractionLogger:
         conn.close()
 
         logger.info(f"👨‍🔬 Expert feedback added for {interaction_id}: {'correct' if is_correct else 'corrected'}")
+        return learning_signal
 
     def get_training_data(self, signal_filter: Optional[str] = None,
                          limit: int = 1000) -> List[Dict]:
@@ -639,12 +668,14 @@ class TruthShieldMLSystem:
 
     async def update_with_engagement(self, interaction_id: str,
                                     likes: int, replies: int,
-                                    shares: int, top_comment: bool) -> None:
-        """Update learning with engagement metrics"""
-        self.logger.update_engagement(interaction_id, likes, replies, shares, top_comment)
+                                    shares: int, top_comment: bool) -> Optional[str]:
+        """Update learning with engagement metrics. None = unknown interaction."""
+        signal = self.logger.update_engagement(interaction_id, likes, replies, shares, top_comment)
 
         # Refresh optimizer weights
-        self.response_optimizer.engagement_weights = self.response_optimizer._load_engagement_weights()
+        if signal is not None:
+            self.response_optimizer.engagement_weights = self.response_optimizer._load_engagement_weights()
+        return signal
 
     async def get_pattern_boost(self, claim: str) -> Tuple[float, str]:
         """Get confidence boost from known patterns"""
