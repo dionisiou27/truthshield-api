@@ -8,6 +8,9 @@ from pydantic import BaseModel
 import re
 import logging
 
+from src.core.language import detect_language
+from src.ml.guardian.harm_patterns import HATE_PATTERNS, THREAT_PATTERNS
+
 logger = logging.getLogger(__name__)
 
 
@@ -136,7 +139,7 @@ class ClaimAnalysis(BaseModel):
     temporal_mode: TemporalMode = TemporalMode.ARCHIVE_OK
     temporal_signals: List[str] = []   # Detected time markers
     is_territorial: bool = False       # Territorial control claim flag
-    is_sensitive: bool = False         # Mass violence is mentioned, no humour
+    is_sensitive: bool = False         # Mass violence or deaths are mentioned, no humour
     # IO (Information Operation) awareness - WEIGHTED scoring
     io_score: float = 0.0              # Weighted IO score (0.0-1.0)
     io_indicators: List[str] = []      # Why we think it's IO
@@ -147,39 +150,7 @@ class ClaimAnalysis(BaseModel):
     response_mode: ResponseMode = ResponseMode.DEBUNK
 
 
-# Pattern definitions for claim typing
-HATE_PATTERNS = {
-    "de": [
-        r"\b(alle|jeder|sämtliche)\s+\w+\s+(sind|müssen|gehören)",
-        r"\b(pack|gesindel|abschaum|ungeziefer|ratten|kakerlaken)\b",
-        r"\b(entsorgen|ausrotten|vernichten|abschieben)\b",
-        r"\b(volksverräter|lügenpresse|systemling)\b",
-        r"\b(nicht.*mensch|untermenschen?)\b",
-    ],
-    "en": [
-        r"\b(all|every|each)\s+\w+\s+(are|must|should)",
-        r"\b(vermin|rats|cockroaches|animals|savages)\b",
-        r"\b(eliminate|exterminate|get rid of|deport)\b",
-        r"\b(traitors?|fake news|sheep|NPCs?)\b",
-        r"\b(subhuman|not.*human)\b",
-    ]
-}
-
-THREAT_PATTERNS = {
-    "de": [
-        r"\b(umbringen|töten|erschießen|aufhängen|lynchen)\b",
-        r"\b(werden.*büßen|werden.*bezahlen|werden.*bereuen)\b",
-        r"\b(gewalt|angriff|attentat)\b.*\b(verdient|nötig|muss)\b",
-        r"\b(stirb|verreck|krepier)\b",
-    ],
-    "en": [
-        r"\b(kill|shoot|hang|lynch|execute)\b",
-        r"\b(will.*pay|will.*regret|deserve.*die)\b",
-        r"\b(violence|attack).*\b(deserve|need|must)\b",
-        r"\b(die|burn|rot)\b",
-    ]
-}
-
+# Pattern definitions for claim typing. Threats and hate are in harm_patterns.py.
 DELEGITIMIZATION_PATTERNS = {
     "de": [
         r"\b(korrupt|gekauft|bestechlich)\b.*\b(politiker|regierung|eu|un)\b",
@@ -210,22 +181,27 @@ GENERALIZATION_PATTERNS = {
     ]
 }
 
+_VACCINE_DE = r"\b(?!\w*schimpf)(\w*impf|vakzin|mrna|biontech|pfizer|moderna|astrazeneca)\w*\b"
+_VACCINE_EN = r"\b(vaccin|vax|jab|mrna|pfizer|moderna|biontech|astrazeneca)\w*\b"
+
 HEALTH_MISINFO_PATTERNS = {
     "de": [
-        r"\b(impf|vakzin|mrna|biontech|pfizer|moderna|astrazeneca)\b.*\b(gift|tödlich|unfruchtbar|chip|microchip|nanobots?|magnetisch)\b",
-        r"\b(impf|vakzin)\w*\b.*\b(autis|krebs|steril|dna|genveränder)\b",
+        _VACCINE_DE + r".*\b(gift|t(ö|oe)dlich|unfruchtbar|steril|chip|mikrochip|microchip|nanobot|magnet|autis|krebs"
+                      r"|herzinfarkt|dna|genver(ä|ae)nder)",
+        _VACCINE_DE + r".*\b(t(ö|oe)te[nt]?|get(ö|oe)tet|tote[nr]?|sterben|stirbt|gestorben|krank)\b",
+        r"\bimpftote|\bimpfsch(ä|ae)d",
         r"\b(corona|covid)\b.*\b(lüge|fake|erfunden|plandemie|biowaffe)\b",
         r"\b(5g)\b.*\b(krank|krebs|corona|strahlung)\b",
         r"\b(heilung|heilt|kur)\b.*\b(krebs|diabetes|aids)\b",
-        r"\b(microchip|nanobots?|tracking)\b.*\b(impf|spritze|injektion)\b",
+        r"\b(microchip|mikrochip|nanobot|tracking)\w*\b.*\b(impf|spritze|injektion)",
     ],
     "en": [
-        r"\b(vaccine|vaccines|vax|mrna|pfizer|moderna|biontech|astrazeneca)\b.*\b(poison|deadly|infertile|chip|microchip|nanobots?|magnetic|tracking)\b",
-        r"\b(vaccine|vaccines|vax)\w*\b.*\b(autis|cancer|steril|dna|alter|modify)\b",
+        _VACCINE_EN + r".*\b(poison|deadly|infertil|chip|microchip|nanobot|magnet|tracking|autis|cancer|sterili[sz]|heart\s+attack)",
+        _VACCINE_EN + r".*\b(dna|alters?|altered|altering|modif(y|ies|ied)|kill(s|ed|ing)?|die[sd]?|dying|deaths?)\b",
         r"\b(corona|covid)\b.*\b(hoax|fake|invented|plandemic|bioweapon)\b",
         r"\b(5g)\b.*\b(sick|cancer|corona|radiation)\b",
         r"\b(cure|cures|heals)\b.*\b(cancer|diabetes|aids)\b",
-        r"\b(microchip|nanobots?|tracking)\b.*\b(vaccine|injection|shot)\b",
+        r"\b(microchip|nanobot|tracking)\w*\b.*\b(vaccin|injection|shot)",
     ]
 }
 
@@ -233,13 +209,13 @@ CONSPIRACY_PATTERNS = {
     "de": [
         r"\b(rothschild|soros|gates|wef|bilderberg|illuminati|freimaurer)\b",
         r"\b(great\s*reset|neue\s*weltordnung|nwo|bevölkerungsreduktion)\b",
-        r"\b(chemtrail|haarp|wettermanipulation)\b",
+        r"\b(chemtrails?|haarp|wettermanipulation)\b",
         r"\b(flache\s*erde|mondlandung.*fake|reptilien)\b",
     ],
     "en": [
         r"\b(rothschild|soros|gates|wef|bilderberg|illuminati|freemasons?)\b",
         r"\b(great\s*reset|new\s*world\s*order|nwo|depopulation)\b",
-        r"\b(chemtrail|haarp|weather\s*control)\b",
+        r"\b(chemtrails?|haarp|weather\s*control)\b",
         r"\b(flat\s*earth|moon\s*landing.*fake|reptilian)\b",
     ]
 }
@@ -254,6 +230,14 @@ SENSITIVE_TOPIC_PATTERN = (
     r"|\bwar\s+crime|kriegsverbrechen|\bmass\s+graves?\b|massengr(?:a|ä|ae)b"
     r"|\batrocit|gr(?:ä|ae)ueltat|gas\s*chamber|gaskammer|torture\s+chamber|folterkammer"
 )
+
+# Guardian does not joke when people die, also when the claim is wrong ("vaccines
+# kill children").
+DEATH_PATTERNS = {
+    "de": r"\bt(?:ö|oe)te(?:n|t)?\b|\bt(?:ö|oe)dlich|get(?:ö|oe)tet|\b\w*tote[nr]?\b|\btod(?:es|esf(?:a|ä|ae)ll\w*)?\b"
+          r"|\bst[ei]rb|\bstarb|gestorben|umgebracht|umbringen|\bmord|ermord|erschossen|\bleiche",
+    "en": r"\bkill(?:s|ed|ing|er|ers)?\b|\bdie[sd]?\b|\bdying\b|\bdead(?:ly)?\b|\bdeaths?\b|\bmurder|\bfatal|\bsuicide",
+}
 
 # The type "atrocity denial" is kept to events that international courts or UN
 # inquiries have established. Disputed cases must not get this label.
@@ -455,14 +439,8 @@ class ClaimRouter:
         logger.info("ClaimRouter initialized with %d pattern types + temporal awareness", len(self.patterns))
 
     def detect_language(self, text: str) -> str:
-        """Simple language detection (DE vs EN)."""
-        text_lower = text.lower()
-        german_markers = [" der ", " die ", " das ", " nicht ", " ist ", " und ", " mit ", " für ", " oder "]
-        german_count = sum(1 for marker in german_markers if marker in text_lower)
-
-        if german_count >= 2 or any(c in text_lower for c in "äöüß"):
-            return "de"
-        return "en"
+        """Returns "de" or "en". The rules are in src/core/language.py."""
+        return detect_language(text)
 
     def extract_entities(self, text: str) -> List[str]:
         """Extract named entities (simplified)."""
@@ -526,6 +504,11 @@ class ClaimRouter:
     def mentions_mass_violence(self, text: str) -> bool:
         """True when a claim is about mass violence, whatever it says about it."""
         return re.search(SENSITIVE_TOPIC_PATTERN, text or "", re.IGNORECASE) is not None
+
+    def is_no_joke(self, text: str) -> bool:
+        """True when a claim is about mass violence or about people dying."""
+        deaths = DEATH_PATTERNS[self.detect_language(text)]
+        return self.mentions_mass_violence(text) or re.search(deaths, text or "", re.IGNORECASE) is not None
 
     def assess_risk_level(self, claim_types: List[ClaimType]) -> RiskLevel:
         """Assess risk level based on claim types."""
@@ -1102,7 +1085,7 @@ class ClaimRouter:
             temporal_mode=temporal_mode,
             temporal_signals=temporal_signals,
             is_territorial=is_territorial,
-            is_sensitive=self.mentions_mass_violence(claim_text),
+            is_sensitive=self.is_no_joke(claim_text),
             # IO awareness - WEIGHTED scoring
             io_score=io_score,
             io_indicators=io_indicators,
