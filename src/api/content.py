@@ -1,13 +1,15 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from typing import List, Dict, Optional
 
+from src.api.auth import Person, require_person
 from src.core.content_templates import claim_vs_proof_script, investigative_thread
 from src.core.publish import PublishQueue
 from src.core.config import settings
 
 
-router = APIRouter(prefix="/api/v1/content", tags=["Content Amplification"])
+router = APIRouter(prefix="/api/v1/content", tags=["Content Amplification"],
+                   dependencies=[Depends(require_person)])
 publish_queue = PublishQueue()
 
 
@@ -104,18 +106,16 @@ async def list_formats():
 class PublishEnqueueRequest(BaseModel):
     content: Dict
     verified: bool = False
-    approved_by: str = ""  # name or ID of the person who approved the reply
 
 
 @router.post("/publish/enqueue")
-async def publish_enqueue(body: PublishEnqueueRequest):
+async def publish_enqueue(body: PublishEnqueueRequest, person: Person):
+    """The person who is logged in approves the reply with this call."""
     if not settings.auto_post_enabled:
         return {"auto_post_enabled": False, "queued": False}
     if not body.verified:
         return {"auto_post_enabled": True, "queued": False, "reason": "not_verified"}
-    if not body.approved_by.strip():
-        return {"auto_post_enabled": True, "queued": False, "reason": "no_human_approval"}
-    entry = publish_queue.enqueue({"content": body.content, "verified": True}, approved_by=body.approved_by)
+    entry = publish_queue.enqueue({"content": body.content, "verified": True}, approved_by=person)
     return {"queued": True, "entry": entry}
 
 @router.get("/publish/queue")

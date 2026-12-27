@@ -83,6 +83,7 @@ CLAIMBUSTER_API_KEY=   # ClaimBuster claim detection (free)
 CORE_API_KEY=          # CORE.ac.uk academic papers (free)
 TWITTER_API_KEY=       # Twitter/X API (for social monitoring)
 TWITTER_API_SECRET=    # Twitter/X API secret
+ACCESS_TOKENS=            # name:sha256 per person, see scripts/create_access_token.py
 EVIDENCE_PSEUDONYM_KEY=   # Secret for author pseudonyms, keep it stable
 EVIDENCE_RETENTION_DAYS=  # Days until an evidence snapshot is deleted (default 30)
 ```
@@ -202,6 +203,17 @@ final_score = (
   `EVIDENCE_RETENTION_DAYS` (30), the hash stays in `manifest.jsonl`. Never commit the folder.
 - Learning (`ml_learning.py`): an expert's verdict is never overwritten by likes.
 - Data of one request belongs into its result, never on the shared engine.
+
+---
+
+## Access
+- Public: `/api/v1/detect/*`, `/demo`, `/health`, `/docs` and reading `/api/v1/compliance/*`.
+  Everything else needs a personal token (`src/api/auth.py`, `src/core/access.py`).
+- A new router gets `dependencies=[Depends(require_person)]`, unless strangers have to use it.
+- The name of a person comes from the token (`person: Person`), never from the request.
+- Without `ACCESS_TOKENS` the closed functions answer 503. Never add a default token.
+- The server stores hashes only. Never log or commit a token. The audit log, the publish
+  queue and the watchlists hold names, so never commit them either.
 
 ---
 
@@ -433,6 +445,7 @@ bench/batches/euronews_starmer_china_v2.json  # China/UK grey-zone (12 claims)
 - `src/services/who_api.py` - WHO API integration
 
 ### API
+- `src/api/auth.py` - Login, `require_person` and `Person`
 - `src/api/ml.py` - ML pipeline endpoints
 - `src/api/detection.py` - Detection endpoints
 - `src/core/ai_engine.py` - AI engine with avatar personas

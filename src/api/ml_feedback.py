@@ -3,16 +3,17 @@ ML Feedback API Endpoints
 Endpoints for updating engagement metrics and retrieving ML insights
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List
 import logging
 
+from src.api.auth import Person, audit_log, require_person
 from src.core.ml_learning import ml_system, update_engagement
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/ml", tags=["ML Learning"])
+router = APIRouter(prefix="/api/v1/ml", tags=["ML Learning"], dependencies=[Depends(require_person)])
 
 
 class EngagementUpdate(BaseModel):
@@ -108,7 +109,7 @@ async def update_engagement_metrics(update: EngagementUpdate):
 
 
 @router.post("/expert-feedback", response_model=EngagementResponse)
-async def submit_expert_feedback(feedback: ExpertFeedback):
+async def submit_expert_feedback(feedback: ExpertFeedback, person: Person):
     """
     Submit expert verification or correction for a fact-check.
 
@@ -117,7 +118,8 @@ async def submit_expert_feedback(feedback: ExpertFeedback):
     - is_correct=False: Expert provides correction (higher priority learning signal)
 
     Expert feedback beats engagement metrics, before and after it is given. An
-    unknown interaction_id is answered with 404.
+    unknown interaction_id is answered with 404. The audit log keeps the name of
+    the expert, who is the person logged in.
     """
     try:
         signal = ml_system.logger.add_expert_feedback(
@@ -128,6 +130,8 @@ async def submit_expert_feedback(feedback: ExpertFeedback):
         if signal is None:
             raise _unknown_interaction(feedback.interaction_id)
 
+        audit_log.write({"type": "expert_feedback", "person": person,
+                         "interaction_id": feedback.interaction_id, "signal": signal})
         logger.info(f"👨‍🔬 Expert feedback for {feedback.interaction_id}: {signal}")
 
         return EngagementResponse(

@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
-from typing import Dict
 
+from src.api.auth import Person, audit_log
 from src.core.config import settings
 
 
@@ -24,11 +24,12 @@ async def get_transparency():
 
 
 @router.post("/transparency", response_model=TransparencyConfig)
-async def set_transparency(cfg: TransparencyConfig):
+async def set_transparency(cfg: TransparencyConfig, person: Person):
     # Update runtime settings (process-level; persist externally if needed)
     settings.transparency_required = cfg.transparency_required
     settings.transparency_label_en = cfg.transparency_label_en
     settings.transparency_label_de = cfg.transparency_label_de
+    audit_log.write({"type": "transparency", "person": person, **cfg.model_dump()})
     return cfg
 
 

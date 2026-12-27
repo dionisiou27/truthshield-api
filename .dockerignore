@@ -7,3 +7,6 @@ __pycache__/
 *.md
 .DS_Store
 demo_data/evidence/
+demo_data/audit_log.jsonl
+demo_data/publish_queue.json
+demo_data/watchlists.json

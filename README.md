@@ -40,7 +40,7 @@ The pipeline integrates four operational layers:
 
 These principles are non-negotiable:
 
-- Human-in-the-loop validation for all interventions; nothing enters the publish queue without a named reviewer, and interventions whose source-diversity constraints cannot be met are flagged for mandatory human review
+- Human-in-the-loop validation for all interventions; nothing enters the publish queue without a reviewer who is logged in with a personal token, and interventions whose source-diversity constraints cannot be met are flagged for mandatory human review
 - Full transparency: every generated intervention carries an AI disclosure from the moment it is generated. It reads "draft, not yet reviewed" until a named person approves it, and "human-reviewed" only after that
 - Source-first methodology: no source below a defined authority threshold (REPUTABLE_MEDIA) is cited, and citations enforce at most one source per domain with at least two source classes per intervention
 - EU AI Act Article 14 compliance (human oversight) with systematic audit logging
@@ -67,6 +67,18 @@ origin, which avoids the CORS and mixed-content constraints of calling a local
 API from the hosted page. `docs/LOCAL_DEMO.md` covers presenting without an
 internet connection, including running the pipeline against a local
 OpenAI-compatible model.
+
+## Access
+
+The demo page and the fact-check are open to everybody. Approving a reply, changing a setting or reading internal data needs a personal access token:
+
+```bash
+python scripts/create_access_token.py "Your Name"
+```
+
+The script prints the token for the person and an entry for `ACCESS_TOKENS` on the server. The server knows only the SHA-256 hash of a token. To take a token back, delete its entry and restart. Without `ACCESS_TOKENS` these functions stay closed.
+
+Send the token as `Authorization: Bearer ...`, or use the "Authorize" button on `/docs`. The name in an approval always comes from the token.
 
 ## Repository notice
 

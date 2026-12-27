@@ -29,3 +29,8 @@ STRATEGY/
 
 # Evidence snapshots - personal data
 demo_data/evidence/
+
+# Names of people who approve or are watched - personal data
+demo_data/audit_log.jsonl
+demo_data/publish_queue.json
+demo_data/watchlists.json
