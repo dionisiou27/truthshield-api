@@ -124,6 +124,33 @@ Wagtail and pretix, the UN Declaration of Human Rights):
 - Word lists do not recognise most hate. Of 30 new hateful sentences written for
   this test, 23 went unnoticed (27 before). A model would have to judge this.
 
+### Approvals need a login
+
+The name in an approval was a field in the request. It now comes from a personal
+access token, so "human-reviewed" stands for a person who was logged in.
+
+#### Added
+- **Personal access tokens** (`src/core/access.py`, `src/api/auth.py`,
+  `scripts/create_access_token.py`). Approvals, settings, watchlists and the
+  learning system need a token. The server stores only its SHA-256 hash. The
+  "Authorize" button on `/docs` takes the token.
+- **Who did what** (`demo_data/audit_log.jsonl`). Every request that can change
+  something is logged with the name of the person.
+
+#### Changed
+- **Set `ACCESS_TOKENS` on the server.** Without it the closed functions answer
+  503. The demo page, the fact-check and reading the compliance information work
+  as before, without a token.
+- The fields `analyst` and `approved_by` in a request have no effect any more.
+- Git and Docker ignore the audit log, the publish queue and the watchlists,
+  because they hold names. The files are created at the start.
+
+#### Known limits
+- Everybody with a token may do everything. There are no roles yet, and the
+  four-eyes principle for sensitive topics is not built.
+- The audit log is a local file. A host without a permanent disk loses it with
+  every restart.
+
 ## 2026-12-26
 
 ### Public repository aligned with the project's red lines
