@@ -227,6 +227,8 @@ DOMAIN_WHITELIST: Dict[str, SourceClass] = {
     "whitehouse.gov": SourceClass.PRIMARY_INSTITUTION,
     "cdc.gov": SourceClass.PRIMARY_INSTITUTION,
     "nih.gov": SourceClass.PRIMARY_INSTITUTION,
+    "rki.de": SourceClass.PRIMARY_INSTITUTION,  # Robert Koch Institute
+    "nasa.gov": SourceClass.PRIMARY_INSTITUTION,
     "eeas.europa.eu": SourceClass.PRIMARY_INSTITUTION,  # EU External Action
     "euvsdisinfo.eu": SourceClass.PRIMARY_INSTITUTION,  # EU vs Disinfo
 
@@ -250,6 +252,7 @@ DOMAIN_WHITELIST: Dict[str, SourceClass] = {
     "pubmed.ncbi.nlm.nih.gov": SourceClass.PEER_REVIEWED,
     "nature.com": SourceClass.PEER_REVIEWED,
     "science.org": SourceClass.PEER_REVIEWED,
+    "ipcc.ch": SourceClass.PEER_REVIEWED,
     "thelancet.com": SourceClass.PEER_REVIEWED,
     "bmj.com": SourceClass.PEER_REVIEWED,
     "nejm.org": SourceClass.PEER_REVIEWED,

@@ -24,7 +24,8 @@ async def main():
     print(f"Test claim: '{test_claim}'")
 
     try:
-        sources = await ai_engine._search_sources(test_claim, "GuardianAvatar")
+        trace = {}
+        sources = await ai_engine._search_sources(test_claim, "GuardianAvatar", trace)
         print(f"\nTotal sources found: {len(sources)}")
 
         print("\nSOURCE LIST:")
@@ -34,9 +35,9 @@ async def main():
             print(f"      Credibility: {src.credibility_score}")
 
         # Check API usage
-        if hasattr(ai_engine, 'last_api_usage'):
+        if "api_usage" in trace:
             print("\n\nAPI USAGE DETAILS:")
-            usage = ai_engine.last_api_usage
+            usage = trace["api_usage"]
             for api_name, data in usage.items():
                 if isinstance(data, dict):
                     print(f"\n  {api_name}:")

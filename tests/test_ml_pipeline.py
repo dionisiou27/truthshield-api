@@ -1454,8 +1454,8 @@ class TestReplyOnlyWhenDue:
     def test_open_verdict_is_called_open(self, make_engine):
         engine = make_engine(plausibility=50)
         for _ in range(20):  # the tone is drawn at random
-            _reply(engine, self.CLAIM, _check(engine, self.CLAIM))
-            assert engine.last_tone_variant in (ToneVariant.FIRM, ToneVariant.EMPATHIC)
+            for reply in _reply(engine, self.CLAIM, _check(engine, self.CLAIM)).values():
+                assert reply.tone_variant in ("firm", "empathic")
         for prompt in engine.prompts["reply"]:
             assert "Verdict: OPEN" in prompt
             assert "MISLEADING" not in prompt
@@ -1599,8 +1599,8 @@ class TestNoJokesAboutMassViolence:
         engine.bandit = spicy_bandit
         claim = "In Butscha ist niemand gestorben."
         for _ in range(20):
-            _reply(engine, claim, _check(engine, claim))
-            assert engine.last_tone_variant in (ToneVariant.FIRM, ToneVariant.EMPATHIC)
+            for reply in _reply(engine, claim, _check(engine, claim)).values():
+                assert reply.tone_variant in ("firm", "empathic")
 
     def test_disputed_case_gets_no_denial_label(self):
         analysis = ClaimRouter().analyze_claim("The massacre in the village never happened.")
@@ -1871,3 +1871,108 @@ class TestEvidenceKeepsNoNames:
         assert not Path(kept["path"]).exists()
         assert old_format.exists()  # nobody has decided about files without a date
         assert kept["sha256"] in (tmp_path / "manifest.jsonl").read_text()
+
+
+class TestNoInventedDetection:
+    """No detector for AI-made content is built in, so nothing claims a result."""
+
+    @pytest.fixture
+    def detector(self, make_engine):
+        from src.core.detection import TruthShieldDetector
+        detector = TruthShieldDetector()
+        detector.ai_engine = make_engine(plausibility=5)
+        return detector
+
+    def test_a_long_text_is_not_synthetic(self, detector):
+        import asyncio
+        result = asyncio.run(detector.detect_text("Gestern war ich mit meinem Bruder beim Fußball. " * 40))
+        assert (result.is_synthetic, result.confidence) == (None, None)
+        assert result.details["reason"]
+
+    def test_an_image_nobody_opened_has_no_result(self, detector):
+        import asyncio
+        result = asyncio.run(detector.detect_image("/does/not/exist.jpg"))
+        assert (result.is_synthetic, result.confidence) == (None, None)
+
+    def test_a_false_claim_is_not_synthetic(self, detector):
+        import asyncio
+        from src.core.detection import CompanyFactCheckRequest
+        result = asyncio.run(detector.fact_check_company_claim(CompanyFactCheckRequest(text="Die Erde ist flach.")))
+        assert result.fact_check.is_fake is True
+        assert result.is_synthetic is None
+
+    def test_a_failed_check_has_no_confidence(self, detector):
+        import asyncio
+        from src.core.detection import CompanyFactCheckRequest
+        detector.ai_engine.no_reply_reason = None  # not callable: breaks the flow
+        result = asyncio.run(detector.fact_check_company_claim(CompanyFactCheckRequest(text="Eine Aussage.")))
+        assert result.details["fallback_mode"] is True
+        assert (result.is_synthetic, result.confidence) == (None, None)
+
+
+class TestEachRequestKeepsItsOwnData:
+    """One engine serves many requests at the same time."""
+
+    def test_parallel_checks_do_not_mix(self, make_engine, monkeypatch):
+        import asyncio
+        import src.services.wiki_api as wiki_api
+        from src.core.detection import TruthShieldDetector, CompanyFactCheckRequest
+
+        async def _slow_wiki(query, language):
+            hits = [{"url": f"https://de.wikipedia.org/wiki/{query[:5]}", "title": query, "project": "wiki"}]
+            await asyncio.sleep(0.05 if "Erste" in query else 0.01)
+            return hits if "Erste" in query else []
+
+        detector = TruthShieldDetector()
+        detector.ai_engine = make_engine(plausibility=95)
+        monkeypatch.setattr(wiki_api, "search_mediawiki_sources", _slow_wiki)
+
+        async def _both():
+            return await asyncio.gather(*[
+                detector.fact_check_company_claim(CompanyFactCheckRequest(text=text))
+                for text in ("Erste Aussage.", "Zweite Aussage.")
+            ])
+
+        first, second = (result.details for result in asyncio.run(_both()))
+        assert [hit["title"] for hit in first["mediawiki_sources"]] == ["Erste Aussage."]
+        assert second["mediawiki_sources"] == []
+        assert first["api_usage"]["mediawiki"]["results"] == 1
+        assert second["api_usage"]["mediawiki"]["results"] == 0
+
+    def test_search_details_are_not_sent_twice(self, make_engine):
+        fact_check = _check(make_engine(), "Eine Aussage.")
+        assert fact_check.api_usage["mediawiki"]["available"] is True
+        assert not {"api_usage", "mediawiki_sources"} & set(fact_check.model_dump())
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_a_draft_has_no_engagement_yet(self, make_engine, fails):
+        engine = make_engine(plausibility=5)
+        fact_check = _check(engine, "Die Erde ist flach.")
+        if fails:
+            engine.openai_client = None
+        for reply in _reply(engine, "Die Erde ist flach.", fact_check).values():
+            assert reply.engagement_score is None
+
+
+class TestInstitutionsTheCodeRecommends:
+    """A site the code offers as further reading has to be on the trusted list."""
+
+    @pytest.mark.parametrize("claim,domain,label", [
+        ("Die Masernimpfung macht krank.", "rki.de", "RKI"),
+        ("Der Klimawandel ist erfunden.", "ipcc.ch", "IPCC"),
+        ("Der Klimawandel ist erfunden.", "nasa.gov", "NASA"),
+    ])
+    def test_institution_can_be_named(self, make_engine, claim, domain, label):
+        engine = make_engine(plausibility=5)
+        fact_check = _check(engine, claim)
+        source, = [s for s in fact_check.sources if domain in s.url]
+        assert source.usage_type == "AUTHORITY"
+        assert label in _reply(engine, claim, fact_check)["de"].response_text
+
+    @pytest.mark.parametrize("company", [
+        "GuardianAvatar", "PolicyAvatar", "MemeAvatar", "EuroShieldAvatar", "ScienceAvatar",
+    ])
+    def test_no_dead_fact_checker_is_offered(self, make_engine, company):
+        urls = " ".join(s.url for s in make_engine()._get_prioritized_sources("Eine Aussage.", company))
+        assert "factcheckeu" not in urls    # an empty page today
+        assert "mimikama.at" not in urls    # moved to mimikama.org

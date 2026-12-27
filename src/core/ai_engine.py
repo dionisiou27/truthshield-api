@@ -13,7 +13,7 @@ load_dotenv()  # Force load .env file
 import httpx
 import openai
 from bs4 import BeautifulSoup
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # ML Pipeline Integration
 from src.ml.guardian.claim_router import (
@@ -77,12 +77,20 @@ class FactCheckResult(BaseModel):
     processing_time_ms: int
     # Word-level signals for the human reviewer. Never part of the verdict.
     review_hints: List[str] = []
+    # What the source search did for this request. Kept with the result, because
+    # one engine serves many requests at the same time. Not repeated in the JSON,
+    # detection.py puts both into "details".
+    api_usage: Dict[str, Any] = Field(default_factory=dict, exclude=True)
+    mediawiki_sources: List[Dict[str, Any]] = Field(default_factory=list, exclude=True)
 
 class AIInfluencerResponse(BaseModel):
     """AI-generated brand influencer response"""
     response_text: str
     tone: str
-    engagement_score: float
+    # Filled from real reactions only. A draft nobody has posted has none.
+    engagement_score: Optional[float] = None
+    # Tone the bandit picked for this draft, needed to learn from the feedback.
+    tone_variant: Optional[str] = None
     hashtags: List[str]
     company_voice: str
     bot_name: Optional[str] = None  # Added for Guardian Avatar
@@ -122,14 +130,10 @@ class TruthShieldAI:
     def __init__(self):
         self.openai_client = None
         self.setup_openai()
-        self.last_api_usage: Dict[str, Dict[str, Any]] = {}
-        self.last_mediawiki_results: List[Dict[str, Any]] = []
 
         # ML Pipeline Components
         self.claim_router = ClaimRouter()
         self.bandit = get_bandit("demo_data/ml/bandit_state.json")
-        self.last_claim_analysis: Optional[ClaimAnalysis] = None
-        self.last_tone_variant: Optional[ToneVariant] = None
         logger.info("🧠 ML Pipeline initialized: ClaimRouter + GuardianBandit")
 
         # Company-specific response templates
@@ -602,7 +606,8 @@ The claim is part of a coordinated narrative campaign.
             analysis = await self._analyze_with_ai(text, company, hints)
             
             # Step 2: Search for sources, add official records on known narratives
-            sources = await self._search_sources(text, company)
+            trace: Dict[str, Any] = {}
+            sources = await self._search_sources(text, company, trace)
             known = match_known_narrative(text)
             if known:
                 sources = self._add_official_records(known.narrative, sources)
@@ -623,7 +628,8 @@ The claim is part of a coordinated narrative campaign.
                 category=verdict["category"],
                 sources=sources,
                 processing_time_ms=int(processing_time),
-                review_hints=hints
+                review_hints=hints,
+                **trace
             )
 
         except Exception as e:
@@ -783,11 +789,15 @@ The claim is part of a coordinated narrative campaign.
                 "misinformation_indicators": []
             }
     
-    async def _search_sources(self, query: str, company: str = "GuardianAvatar") -> List[Source]:
-        """Search for sources to verify the claim using real fact-checking APIs and scrapers"""
-        try:
-            self.last_mediawiki_results = []
+    async def _search_sources(self, query: str, company: str = "GuardianAvatar",
+                              trace: Optional[Dict[str, Any]] = None) -> List[Source]:
+        """Search for sources to verify the claim using real fact-checking APIs and scrapers
 
+        `trace` receives "api_usage" and "mediawiki_sources". It belongs to the
+        caller, so two requests at the same time cannot read each other's data.
+        """
+        trace = {} if trace is None else trace
+        try:
             # Trim overly long queries for site search endpoints
             truncated_query = (query or "").strip()
             if len(truncated_query) > 120:
@@ -877,7 +887,7 @@ The claim is part of a coordinated narrative campaign.
                 if wiki_results:
                     api_usage["mediawiki"]["called"] = True
                     api_usage["mediawiki"]["results"] = len(wiki_results)
-                    self.last_mediawiki_results = wiki_results
+                    trace["mediawiki_sources"] = wiki_results
                     for result in wiki_results:
                         source = Source(
                             url=result["url"],
@@ -889,12 +899,10 @@ The claim is part of a coordinated narrative campaign.
                         )
                         sources.append(source)
                         logger.info(f"📚 MediaWiki: {result['project']} - {result['title']}")
-                else:
-                    self.last_mediawiki_results = []
             except Exception as e:
                 logger.error(f"❌ MediaWiki fetch error: {e}")
                 api_usage["mediawiki"]["error"] = str(e)
-                self.last_mediawiki_results = []
+                trace.pop("mediawiki_sources", None)
             
             # 🎯 REAL CLAIMBUSTER API INTEGRATION (Claim Scoring)
             if claimbuster_api_available:
@@ -996,12 +1004,12 @@ The claim is part of a coordinated narrative campaign.
                 logger.warning(f"⚠️ SourceRanker failed, using original order: {e}")
 
             logger.info(f"Final source count: {len(sources)}")
-            self.last_api_usage = api_usage
+            trace["api_usage"] = api_usage
             return sources
             
         except Exception as e:
             logger.error(f"Source search failed: {e}")
-            self.last_api_usage = {"error": str(e)}
+            trace["api_usage"] = {"error": str(e)}
             return []
     
     def _get_prioritized_sources(self, query: str, company: str = "GuardianAvatar") -> List[Source]:
@@ -1026,7 +1034,7 @@ The claim is part of a coordinated narrative campaign.
                            snippet="Official European Commission policies, proposals, and official statements...", 
                            credibility_score=0.95, date_published="2024-01-01")
                 ],
-                "secondary": ["factcheckeu", "mimikama", "correctiv", "factcheck", "snopes"]
+                "secondary": ["mimikama", "correctiv", "factcheck", "snopes"]
             },
             "MemeAvatar": {
                 "primary": [
@@ -1068,7 +1076,7 @@ The claim is part of a coordinated narrative campaign.
                            snippet="Meta-Wiki's official hub for Wikimedia public policy, transparency, and governance initiatives.", 
                            credibility_score=0.82, date_published="2024-01-01")
                 ],
-                "secondary": ["mimikama", "correctiv", "snopes", "wikipedia", "factcheckeu"]
+                "secondary": ["mimikama", "correctiv", "snopes", "wikipedia"]
             },
             "GuardianAvatar": {
                 "primary": [
@@ -1079,7 +1087,7 @@ The claim is part of a coordinated narrative campaign.
                            snippet="German investigative journalism and fact-checking...",
                            credibility_score=0.9, date_published="2024-01-01")
                 ],
-                "secondary": ["mimikama", "snopes", "wikipedia", "factcheckeu", "politifact"],
+                "secondary": ["mimikama", "snopes", "wikipedia", "politifact"],
                 # Claim-type-specific primary sources for Guardian
                 "health_primaries": [
                     Source(url="https://www.who.int/", title="WHO - World Health Organization",
@@ -1150,10 +1158,7 @@ The claim is part of a coordinated narrative campaign.
         
         # Define secondary source mappings
         secondary_source_map = {
-            "factcheckeu": Source(url="https://www.factcheckeu.org/", title="FactCheckEU - European Fact-Checking", 
-                                 snippet="Fact-checking European political claims and misinformation...", 
-                                 credibility_score=0.9, date_published="2024-01-01"),
-            "mimikama": Source(url="https://www.mimikama.at/", title="Mimikama - Austrian Fact-Checking", 
+            "mimikama": Source(url="https://www.mimikama.org/", title="Mimikama - Austrian Fact-Checking", 
                               snippet="Austrian fact-checking organization specializing in EU and German misinformation...", 
                               credibility_score=0.85, date_published="2024-01-01"),
             "correctiv": Source(url="https://correctiv.org/", title="Correctiv - German Investigative Journalism", 
@@ -1425,7 +1430,6 @@ The claim is part of a coordinated narrative campaign.
                 parts.append(closing_line)
             text = " ".join(parts)
             tone = "firm"
-            engagement = 0.7
         elif company in AVATAR_COMPANIES:
             if language == "de":
                 text = (
@@ -1438,14 +1442,12 @@ The claim is part of a coordinated narrative campaign.
                     "Please retry shortly."
                 )
             tone = "degraded"
-            engagement = 0.0
         else:
             if language == "de":
                 text = f"{company}: Antwortgenerierung vorübergehend nicht verfügbar."
             else:
                 text = f"{company}: Response generation temporarily unavailable."
             tone = "degraded"
-            engagement = 0.0
 
         hashtags = (
             ["#TruthShield", "#FactCheck", f"#{company}"]
@@ -1459,7 +1461,6 @@ The claim is part of a coordinated narrative campaign.
         return AIInfluencerResponse(
             response_text=text,
             tone=tone,
-            engagement_score=engagement,
             hashtags=hashtags,
             company_voice=company,
             degraded=True,
@@ -1481,6 +1482,7 @@ The claim is part of a coordinated narrative campaign.
 
         try:
             persona = self.company_personas.get(company, self.company_personas["GuardianAvatar"])
+            tone_variant: Optional[ToneVariant] = None  # only Guardian draws one
             closing_line = ""
 
             # Special handling for all bot personas
@@ -1552,7 +1554,6 @@ The claim is part of a coordinated narrative campaign.
                     # === ML PIPELINE INTEGRATION ===
                     # Step 1: Analyze claim with ClaimRouter
                     claim_analysis = self.claim_router.analyze_claim(claim)
-                    self.last_claim_analysis = claim_analysis
 
                     # Step 2: Create context for Bandit
                     bandit_context = BanditContext(
@@ -1564,7 +1565,6 @@ The claim is part of a coordinated narrative campaign.
 
                     # Step 3: Select tone variant via Thompson Sampling
                     tone_variant = self.bandit.select_tone(bandit_context)
-                    self.last_tone_variant = tone_variant
                     logger.info(f"🎯 ML selected tone: {tone_variant.value} for risk={claim_analysis.risk_level.value}")
 
                     # Step 4: Build dynamic tone instructions based on ML selection
@@ -1766,7 +1766,7 @@ The claim is part of a coordinated narrative campaign.
             return AIInfluencerResponse(
                 response_text=response_text,
                 tone=persona["tone"],
-                engagement_score=0.85,
+                tone_variant=tone_variant.value if tone_variant else None,
                 hashtags=hashtags,
                 company_voice=company,
                 degraded=False,
