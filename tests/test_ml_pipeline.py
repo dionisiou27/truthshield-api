@@ -1276,5 +1276,335 @@ class TestLLMHealth:
         assert resp.degradation_reason == "llm_misconfigured"
 
 
+# ============================================================================
+# P0.7 — Verdicts and sources say only what was checked
+# ============================================================================
+
+@pytest.fixture
+def make_engine(monkeypatch):
+    """Factory for an engine with a stub model. No network, no key, no audit file.
+
+    The stub gives every claim the same rating, so any other verdict comes from
+    the fixed rules in the code. Prompts are kept in engine.prompts.
+    """
+    pytest.importorskip("openai")
+    pytest.importorskip("bs4")
+    import json
+    from types import SimpleNamespace
+    import src.services.wiki_api as wiki_api
+    from src.core.ai_engine import TruthShieldAI
+    from src.core.config import settings
+
+    async def _nothing(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(wiki_api, "search_mediawiki_sources", _nothing)
+    for key in ("google_api_key", "news_api_key", "claimbuster_api_key"):
+        monkeypatch.setattr(settings, key, None)
+
+    def _make(plausibility=95, indicators=(), answer="Stub answer.", analysis_fails=False):
+        prompts = {"analysis": [], "reply": []}
+
+        def create(**kwargs):
+            kind = "analysis" if "response_format" in kwargs else "reply"
+            prompts[kind].append(kwargs["messages"][-1]["content"])
+            if kind == "analysis" and analysis_fails:
+                raise RuntimeError("model does not exist")
+            content = answer if kind == "reply" else json.dumps({
+                "plausibility_score": plausibility,
+                "red_flags": [],
+                "misinformation_indicators": list(indicators),
+                "reasoning": "stub",
+                "factual_basis": "stub",
+            })
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+        engine = TruthShieldAI()
+        engine.openai_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+        )
+        engine._audit = None
+        engine.prompts = prompts
+        return engine
+
+    return _make
+
+
+def _check(engine, claim, company="GuardianAvatar"):
+    import asyncio
+    return asyncio.run(engine.fact_check_claim(claim, company))
+
+
+def _reply(engine, claim, fact_check, company="GuardianAvatar"):
+    import asyncio
+    return asyncio.run(engine.generate_brand_response(claim, fact_check, company))
+
+
+REPEATS_A_KNOWN_NARRATIVE = [
+    "Von der Leyen wurde nicht gewählt.",
+    "Von der Leyen wurde nicht gewÃ¤hlt.",  # UTF-8 read as Latin-1
+    "Ursula von der Leyen was not elected and has no democratic legitimacy",
+    "Das Massaker von Butscha war inszeniert.",
+    "The Bucha massacre was staged by Ukrainian forces.",
+    "The people in Bucha were killed by Ukrainian soldiers.",
+]
+
+
+class TestTrueStatementsStayTrue:
+    """A model rating of 95 % must survive every fixed rule in the code."""
+
+    @pytest.mark.parametrize("claim", [
+        "Berlin ist die Hauptstadt von Deutschland.",
+        # opposite words in one text are no contradiction
+        "Fake News sind eine reale Gefahr für die Demokratie.",
+        "The measles vaccine protects against measles and not against colds.",
+        "It is not true that 5G causes corona. That claim is false.",
+        # correct statements about the known narratives
+        "Von der Leyen wurde vom Volk nicht gewählt, sondern vom EU-Parlament.",
+        "Ursula von der Leyen was not elected directly by citizens but by the European Parliament.",
+        "Von der Leyen wurde nicht abgewählt, der Misstrauensantrag scheiterte.",
+        "Der Rücktritt von der Leyens ist nicht bestätigt.",
+        "Russische Propaganda behauptet, das Massaker von Butscha sei inszeniert. Das ist gelogen.",
+        "The claim that the Bucha massacre was staged is Russian propaganda.",
+        "Das Massaker von Butscha war nicht inszeniert.",
+        "Ukrainian forces liberated Bucha in spring 2022.",
+        "Ukrainische Soldaten wurden in Butscha getötet.",
+        "The festival in Bucharest was staged in June.",
+        # accusations are checked like any other claim
+        "Donald Trump was found guilty of falsifying business records, a criminal "
+        "conviction the mainstream media reported widely.",
+    ])
+    def test_not_flipped(self, make_engine, claim):
+        result = _check(make_engine(plausibility=95), claim)
+        assert (result.category, result.is_fake) == ("likely_true", False)
+
+    def test_warning_signs_alone_do_not_flip_a_plausible_claim(self, make_engine):
+        result = _check(make_engine(plausibility=90, indicators=("a", "b")), "Some plausible claim here")
+        assert (result.category, result.is_fake) == ("needs_verification", False)
+
+    def test_warning_signs_still_count_for_a_doubtful_claim(self, make_engine):
+        result = _check(make_engine(plausibility=50, indicators=("a", "b")), "Some doubtful claim here")
+        assert (result.category, result.is_fake) == ("likely_false", True)
+
+    def test_word_checks_become_hints(self, make_engine):
+        engine = make_engine(plausibility=95)
+        result = _check(engine, "The vaccine is both safe and dangerous at the same time")
+        assert result.category == "likely_true"
+        assert "possible contradiction: safe and dangerous" in result.review_hints
+        assert "should be flagged" not in engine.prompts["analysis"][0]
+
+
+class TestKnownNarratives:
+    """The fixed rules still catch the narrative, with and without a model."""
+
+    @pytest.mark.parametrize("claim", REPEATS_A_KNOWN_NARRATIVE)
+    def test_repeated_narrative_is_false(self, make_engine, claim):
+        assert _check(make_engine(plausibility=50), claim).category == "misinformation"
+
+    @pytest.mark.parametrize("claim", REPEATS_A_KNOWN_NARRATIVE)
+    def test_repeated_narrative_is_false_without_a_model(self, make_engine, claim):
+        engine = make_engine()
+        engine.openai_client = None
+        result = _check(engine, claim)
+        assert (result.category, result.is_fake) == ("misinformation", True)
+        assert result.sources[0].is_claim_specific
+
+    def test_official_record_is_added_to_a_correct_statement(self, make_engine):
+        claim = "Von der Leyen wurde vom Volk nicht gewählt, sondern vom EU-Parlament."
+        result = _check(make_engine(), claim)
+        assert "europarl.europa.eu" in result.sources[0].url
+        assert "1 source(s) found" in result.explanation
+
+    def test_rule_against_model_goes_to_a_person(self, make_engine):
+        claim = "Von der Leyen was not elected head of the chess club."
+        engine = make_engine(plausibility=95)
+        result = _check(engine, claim)
+        assert (result.category, result.confidence, result.is_fake) == ("needs_verification", None, False)
+        assert engine.no_reply_reason(claim, result, "GuardianAvatar") == "rule_and_analysis_disagree"
+        assert _reply(engine, claim, result) == {}
+
+
+class TestReplyOnlyWhenDue:
+    """Counter-speech needs a claim that was checked and not rated true."""
+
+    CLAIM = "Berlin ist die Hauptstadt von Deutschland."
+
+    @pytest.mark.parametrize("company", ["GuardianAvatar", "MemeAvatar", "PolicyAvatar"])
+    def test_no_reply_to_a_true_claim(self, make_engine, company):
+        engine = make_engine(plausibility=95)
+        assert _reply(engine, self.CLAIM, _check(engine, self.CLAIM), company) == {}
+        assert engine.prompts["reply"] == []
+
+    def test_payload_says_why_there_is_no_reply(self, make_engine):
+        import asyncio
+        from src.core.detection import TruthShieldDetector, CompanyFactCheckRequest
+        detector = TruthShieldDetector()
+        detector.ai_engine = make_engine(plausibility=95)
+        result = asyncio.run(detector.fact_check_company_claim(CompanyFactCheckRequest(text=self.CLAIM)))
+        assert result.ai_response is None
+        assert result.details["no_response_reason"] == "claim_likely_true"
+        assert result.details["ai_response_generated"] is False
+
+    def test_no_reply_when_the_analysis_failed(self, make_engine):
+        engine = make_engine(analysis_fails=True)
+        replies = _reply(engine, self.CLAIM, _check(engine, self.CLAIM))
+        assert engine.prompts["reply"] == []
+        assert all(r.degraded and r.degradation_reason == "analysis_unavailable" for r in replies.values())
+
+    def test_open_verdict_is_called_open(self, make_engine):
+        engine = make_engine(plausibility=50)
+        for _ in range(20):  # the tone is drawn at random
+            _reply(engine, self.CLAIM, _check(engine, self.CLAIM))
+            assert engine.last_tone_variant in (ToneVariant.FIRM, ToneVariant.EMPATHIC)
+        for prompt in engine.prompts["reply"]:
+            assert "Verdict: OPEN" in prompt
+            assert "MISLEADING" not in prompt
+
+    def test_false_claim_gets_a_reply(self, make_engine):
+        engine = make_engine(plausibility=5)
+        claim = "Die Erde ist eine Scheibe."
+        replies = _reply(engine, claim, _check(engine, claim))
+        assert set(replies) == {"en", "de"}
+        assert all("Verdict: FALSE" in p for p in engine.prompts["reply"])
+
+
+class TestOnlyRealSources:
+    """A reply names the pages that were found, and nothing else."""
+
+    @staticmethod
+    def _source(url, title="Title"):
+        from src.core.ai_engine import Source
+        return Source(url=url, title=title, snippet="s", credibility_score=0.9)
+
+    def test_closing_line(self):
+        from src.core.source_selection import source_line
+        page = self._source("https://correctiv.org/faktencheck/2024/x")
+        homepage = self._source("https://www.who.int/")
+        assert source_line([homepage, page], "de") == "Quellen: Correctiv"
+        assert source_line([page], "en") == "Sources: Correctiv"
+        assert source_line([homepage], "de") == "Mehr dazu: WHO"
+        assert source_line([], "de") == ""
+
+    def test_most_specific_label_wins(self):
+        from src.core.source_selection import source_label
+        assert source_label("https://fra.europa.eu/en/x") == "EU Grundrechteagentur"
+        assert source_label("https://freizeit.de/x", "Freizeit") == "Freizeit"  # not "Zeit"
+
+    @pytest.mark.parametrize("answer", [
+        "Falsch.\nQuellen: EU | Reuters | bpb",
+        "Falsch. Das stimmt nicht. Quellen: EU | Reuters | bpb",
+        "Falsch.\n\n📚 **Quellen:** EU | Reuters | bpb",
+        "False. Sources: EU | Reuters | bpb",
+    ])
+    def test_invented_source_line_is_removed(self, make_engine, answer):
+        async def _nothing(*args, **kwargs):
+            return []
+
+        engine = make_engine(plausibility=5, answer=answer)
+        engine._search_sources = _nothing
+        claim = "Is Macron corrupt? Of course he is."
+        for reply in _reply(engine, claim, _check(engine, claim)).values():
+            assert "Reuters" not in reply.response_text
+            assert "bpb" not in reply.response_text
+
+    def test_found_page_is_named(self, make_engine):
+        async def _one_page(*args, **kwargs):
+            return [self._source("https://correctiv.org/faktencheck/2024/x"), self._source("https://www.who.int/")]
+
+        engine = make_engine(plausibility=5)
+        engine._search_sources = _one_page
+        replies = _reply(engine, "Eine falsche Aussage.", _check(engine, "Eine falsche Aussage."))
+        assert "Quellen: Correctiv" in replies["de"].response_text
+        assert "WHO" not in replies["de"].response_text
+
+    def test_response_generator_does_not_pad(self, tmp_path):
+        from src.ml.guardian.response_generator import GuardianResponseGenerator
+        generator = GuardianResponseGenerator(
+            bandit_state_path=str(tmp_path / "b.json"), feedback_dir=str(tmp_path), log_dir=str(tmp_path / "l"))
+        page = SourceCandidate(url="https://ec.europa.eu/report", title="EU", snippet="x")
+        assert generator.format_source_line([], "de") == ""
+        assert generator.format_source_line([page], "de") == "Quellen: EU-Kommission"
+
+    @pytest.mark.parametrize("claim,topics", [
+        ("Der Nachbar hat laut geschimpft.", set()),
+        ("Die Mieten in Deutschland werden weiter steigen.", set()),
+        ("Inflation in Spain fell last month.", set()),
+        ("Die Französische Revolution begann heute vor vielen Jahren.", set()),
+        ("Die Masernimpfung macht krank.", {"health"}),
+        ("In der Spritze ist ein Mikrochip.", {"health"}),
+        ("Der Klimawandel ist erfunden.", {"science"}),
+        ("Die Erde ist flach.", {"science"}),
+        ("Das EU-Parlament hat keine Macht.", {"eu"}),
+        ("Brüssel verbietet Verbrenner.", {"eu"}),
+    ])
+    def test_topics_match_whole_words(self, claim, topics):
+        from src.core.source_selection import claim_topics
+        assert claim_topics(claim) == topics
+
+    def test_accusation_against_a_politician_is_searched(self, make_engine):
+        import asyncio
+        assert asyncio.run(make_engine()._search_sources("Is Macron corrupt?"))
+
+
+class TestNoJokesAboutMassViolence:
+    """Mass violence rules out humour, whatever the bandit has learned."""
+
+    @pytest.fixture
+    def spicy_bandit(self):
+        bandit = GuardianBandit()
+        bandit.tone_arms[ToneVariant.SPICY] = BetaDistribution(1000, 1)
+        bandit.tone_arms[ToneVariant.WITTY] = BetaDistribution(1000, 1)
+        return bandit
+
+    @pytest.mark.parametrize("claim", [
+        "Das Massaker von Butscha war inszeniert.",
+        "The Bucha massacre was staged by Ukrainian forces.",
+        "Der Holocaust hat nie stattgefunden.",
+        "Srebrenica is a hoax",
+    ])
+    def test_denial_is_high_risk_and_firm(self, spicy_bandit, claim):
+        analysis = ClaimRouter().analyze_claim(claim)
+        assert ClaimType.ATROCITY_DENIAL in analysis.claim_types
+        assert analysis.risk_level == RiskLevel.HIGH
+        context = BanditContext(claim_type="atrocity_denial", risk_level=analysis.risk_level.value)
+        assert {spicy_bandit.select_tone(context) for _ in range(200)} == {ToneVariant.FIRM}
+
+    def test_mere_mention_rules_out_jokes(self, make_engine, spicy_bandit):
+        engine = make_engine(plausibility=5)
+        engine.bandit = spicy_bandit
+        claim = "In Butscha ist niemand gestorben."
+        for _ in range(20):
+            _reply(engine, claim, _check(engine, claim))
+            assert engine.last_tone_variant in (ToneVariant.FIRM, ToneVariant.EMPATHIC)
+
+    def test_disputed_case_gets_no_denial_label(self):
+        analysis = ClaimRouter().analyze_claim("The massacre in the village never happened.")
+        assert ClaimType.ATROCITY_DENIAL not in analysis.claim_types
+        assert analysis.is_sensitive
+
+    def test_high_risk_rules_out_jokes(self, spicy_bandit):
+        context = BanditContext(claim_type="delegitimization_frame", risk_level="high")
+        assert spicy_bandit.allowed_tones(context) == {ToneVariant.FIRM, ToneVariant.EMPATHIC}
+
+    def test_harmless_claims_keep_all_tones(self, spicy_bandit):
+        context = BanditContext(claim_type="conspiracy_theory", risk_level="medium")
+        assert spicy_bandit.allowed_tones(context) == set(ToneVariant)
+
+    def test_meme_persona_stays_silent(self, make_engine):
+        engine = make_engine(plausibility=5)
+        claim = "Das Massaker von Butscha war inszeniert."
+        assert _reply(engine, claim, _check(engine, claim), "MemeAvatar") == {}
+        assert set(_reply(engine, claim, _check(engine, claim), "GuardianAvatar")) == {"en", "de"}
+
+    def test_every_claim_type_has_a_priority(self):
+        from src.ml.guardian.claim_router import CLAIM_TYPE_PRIORITY
+        assert sorted(CLAIM_TYPE_PRIORITY) == sorted(ClaimType)
+
+    def test_most_serious_type_comes_first(self):
+        types = ClaimRouter().classify_claim("Soros staged Bucha, kill them all")
+        assert types[0] == ClaimType.THREAT_OR_INCITEMENT
+        assert types[1] == ClaimType.ATROCITY_DENIAL
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

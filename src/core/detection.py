@@ -113,7 +113,11 @@ class TruthShieldDetector:
             # Step 2: Generate AI brand response (if requested)
             ai_response = None
             ai_responses = None
+            no_response_reason = None
             if request.generate_ai_response:
+                no_response_reason = self.ai_engine.no_reply_reason(
+                    request.text, fact_check_result, request.company
+                )
                 ai_responses = await self.ai_engine.generate_brand_response(
                     claim=request.text,
                     fact_check=fact_check_result,
@@ -201,6 +205,8 @@ class TruthShieldDetector:
                     "degraded": bool(getattr(ai_response, "degraded", False)) if ai_response else False,
                     "degradation_reason": getattr(ai_response, "degradation_reason", None) if ai_response else None,
                     "ai_responses": ai_responses if ai_responses else None,  # Include both language responses
+                    # Set when no counter-speech is due, e.g. because the claim is likely true.
+                    "no_response_reason": no_response_reason,
                     "api_usage": getattr(self.ai_engine, "last_api_usage", None),
                     "astroturfing_analysis": {
                         "astro_score": astro.score_0_10,

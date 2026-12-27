@@ -14,6 +14,7 @@ from ..learning.bandit import GuardianBandit, BanditContext, BanditDecision, Ton
 from ..learning.feedback import FeedbackCollector, ResponseLog, get_collector
 from ..learning.logging import LearningLogger, get_learning_logger
 from src.core.constraints import get_ai_disclosure
+from src.core.source_selection import MAX_NAMED_SOURCES, source_line
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +136,8 @@ class GuardianResponseGenerator:
             risk_level=claim_analysis.risk_level.value,
             topic=self._infer_topic(claim_analysis),
             language=claim_analysis.language,
-            time_of_day=datetime.now().hour
+            time_of_day=datetime.now().hour,
+            humour_allowed=not claim_analysis.is_sensitive
         )
 
         # Make decision
@@ -193,26 +195,8 @@ class GuardianResponseGenerator:
         return tone_prompts.get(tone_variant, {}).get(language, "")
 
     def format_source_line(self, sources: List[SourceCandidate], language: str) -> str:
-        """Format the source line for the response."""
-        source_names = []
-        for src in sources[:3]:
-            # Extract short name from title or publisher
-            if src.publisher:
-                name = src.publisher[:25]
-            else:
-                name = src.title.split(' - ')[0].split(' | ')[0][:25]
-            source_names.append(name)
-
-        # Pad with defaults if needed
-        while len(source_names) < 3:
-            defaults = ["EU Fundamental Rights", "UN Hate Speech Guidance", "bpb.de"]
-            source_names.append(defaults[len(source_names)])
-
-        sources_line = " | ".join(source_names)
-
-        if language == "de":
-            return f"Quellen: {sources_line}"
-        return f"Sources: {sources_line}"
+        """Format the source line for the response. Empty when nothing was found."""
+        return source_line(sources, language)
 
     def log_response(
         self,
@@ -283,7 +267,7 @@ class GuardianResponseGenerator:
         decision = self.make_bandit_decision(claim_analysis)
 
         # Step 4: Build response metadata
-        source_line = self.format_source_line(selected_sources, claim_analysis.language)
+        closing_line = self.format_source_line(selected_sources, claim_analysis.language)
         tone_prompt = self.build_tone_prompt(decision.tone_variant, claim_analysis.language)
         ai_disclosure = get_ai_disclosure(claim_analysis.language)
 
@@ -302,11 +286,12 @@ class GuardianResponseGenerator:
             tone_variant=decision.tone_variant.value,
             source_mix=decision.source_mix.value,
             response_text="",  # To be filled by ai_engine
-            source_line=source_line,
+            source_line=closing_line,
             constraints={
                 "sentences": 5,
                 "max_chars": 450,
-                "sources_required": 3,
+                # Never more than were found, so nobody has to fill the gap.
+                "sources_required": min(MAX_NAMED_SOURCES, len(selected_sources)),
                 "tone_prompt": tone_prompt,
                 "ai_disclosure": ai_disclosure,
             },
