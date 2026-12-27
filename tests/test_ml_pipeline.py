@@ -1666,6 +1666,150 @@ def _route(monitoring, **item):
     return asyncio.run(monitoring.pipeline_route([monitoring.PipelineItem(**item)]))[0]
 
 
+CAMPAIGN = dict(text_reuse_ratio=0.95, new_accounts_ratio=0.9, burst_posts_in_window=30, posting_window_minutes=10)
+
+
+class TestCampaignDetector:
+    """The detector hears every signal, and popularity is not a campaign."""
+
+    @staticmethod
+    def _score(**signals):
+        from src.core.coordinated_behavior import CoordinatedBehaviorDetector
+        return CoordinatedBehaviorDetector().score(signals)
+
+    def test_every_signal_of_the_api_counts(self, monitoring_api):
+        """The API once accepted 16 signals and the detector read 2 of them."""
+        for name in monitoring_api.AstroSignals.model_fields:
+            if name == "posting_window_minutes":  # only qualifies the burst
+                tight = self._score(burst_posts_in_window=10, posting_window_minutes=10).score_0_10
+                assert tight > self._score(burst_posts_in_window=10, posting_window_minutes=600).score_0_10
+                continue
+            value = 1.0 if name == "account_age_days" else 100.0
+            assert self._score(**{name: value}).score_0_10 > 0, f"{name} has no effect"
+
+    @pytest.mark.parametrize("signals,at_least", [
+        (CAMPAIGN, 8.0),                                                      # synchronized text reuse
+        (dict(identical_media_ratio=0.95, author_network_density=0.8), 5.0),  # media hash replay
+        (dict(reply_stacking_ratio=0.9, author_network_density=0.8), 5.0),    # reply stacking
+    ])
+    def test_red_team_scenarios_reach_a_person(self, signals, at_least):
+        assert self._score(**signals).score_0_10 >= at_least
+
+    @pytest.mark.parametrize("signals", [
+        dict(comment_like_over_median_multiplier=50),
+        dict(follower_spike_24h=20, like_view_sigma=9, emotional_extrema_sigma=9,
+             comment_like_over_median_multiplier=50),  # one person goes viral
+        dict(text_reuse_ratio=1, repeated_phrases_ratio=1),  # a chain letter
+        dict(synchronized_posting_ratio=1, burst_posts_in_window=5000),  # kick-off
+    ])
+    def test_one_kind_of_sign_is_not_a_campaign(self, signals):
+        assert self._score(**signals).score_0_10 < 5.0
+
+    def test_breaking_news_is_no_alert(self):
+        """Everybody shares the same clip at once. Worth a look, not an alarm."""
+        news = dict(identical_media_ratio=1, synchronized_posting_ratio=1, overlapping_hashtags_ratio=1)
+        assert 5.0 <= self._score(**news).score_0_10 < 8.0
+        assert self._score(**news, new_accounts_ratio=0.9).score_0_10 >= 8.0
+
+    @pytest.mark.parametrize("signals", [{}, {"text_reuse_ratio": None}, {"text_reuse_ratio": float("nan")}])
+    def test_nothing_measured_is_not_zero(self, signals):
+        result = self._score(**signals)
+        assert (result.score_0_10, result.category_scores, result.signals_measured) == (None, {}, 0)
+
+    def test_measured_zero_is_zero(self):
+        result = self._score(text_reuse_ratio=0.0)
+        assert (result.score_0_10, result.signals_measured) == (0.0, 1)
+
+    def test_account_created_today_is_new(self):
+        assert self._score(account_age_days=0).score_0_10 > 0
+        assert self._score(account_age_days=365).score_0_10 == 0
+
+    def test_fact_check_does_not_claim_a_campaign_score(self, make_engine):
+        import asyncio
+        from src.core.detection import TruthShieldDetector, CompanyFactCheckRequest
+        detector = TruthShieldDetector()
+        detector.ai_engine = make_engine(plausibility=5)
+        result = asyncio.run(detector.fact_check_company_claim(CompanyFactCheckRequest(text="Eine Aussage.")))
+        assert result.details["astroturfing_analysis"]["astro_score"] is None
+
+
+class TestRouting:
+    """What can hurt people is seen by a person."""
+
+    @pytest.mark.parametrize("views,topic,action", [
+        (51_000, "elections", "ALERT_HITL"),
+        (49_000, "elections", "SEMI_HITL"),
+        (10_000, "Elections ", "SEMI_HITL"),
+        (9_999, "elections", "ARCHIVE"),
+        (12_000, "health", "SEMI_HITL"),
+        (1_000_000, None, "SEMI_HITL"),
+        (12_000, "wahlen", "SEMI_HITL"),  # a label nobody has weighted
+        (1_000_000, "meme", "ARCHIVE"),
+        (1_000_000, "reputation", "ARCHIVE"),
+    ])
+    def test_reach_and_topic(self, monitoring_api, views, topic, action):
+        assert _route(monitoring_api, views=views, harm_topic=topic).action == action
+
+    def test_a_budget_never_archives_a_harmful_topic(self, monitoring_api):
+        cost = dict(avg_analyst_seconds=90, salary_rate_per_hour=40, client_max_cpr=1e-9)
+        assert _route(monitoring_api, views=60_000, harm_topic="elections", **cost).action == "ALERT_HITL"
+        assert _route(monitoring_api, views=60_000, astro_signals=CAMPAIGN, **cost).action == "ALERT_HITL"
+        assert _route(monitoring_api, views=60_000, **cost).action == "ARCHIVE"
+
+    @pytest.mark.parametrize("weight", [0, 1.49, float("nan")])
+    def test_protected_topics_cannot_be_switched_off(self, monitoring_api, weight):
+        import asyncio
+        body = monitoring_api.HarmWeightUpsert(weight=weight)
+        with pytest.raises(monitoring_api.HTTPException) as refused:
+            asyncio.run(monitoring_api.kpi_set_harm_weight("Elections", body))
+        assert refused.value.status_code == 422
+        item = dict(views=60_000, harm_topic="elections", harm_weight_override=weight)
+        assert _route(monitoring_api, **item).action == "ALERT_HITL"
+
+    def test_other_weights_can_change(self, monitoring_api):
+        import asyncio
+        asyncio.run(monitoring_api.kpi_set_harm_weight("elections", monitoring_api.HarmWeightUpsert(weight=5)))
+        asyncio.run(monitoring_api.kpi_set_harm_weight("economy", monitoring_api.HarmWeightUpsert(weight=0.2)))
+        assert monitoring_api.kpi_decider.get_harm_weight("elections") == 5
+        assert monitoring_api.kpi_decider.get_harm_weight("economy") == 0.2
+
+    def test_a_campaign_is_seen_before_it_is_big(self, monitoring_api):
+        assert _route(monitoring_api, views=40, harm_topic="meme", astro_signals=CAMPAIGN).action == "ALERT_HITL"
+
+    def test_unknown_reach_is_said_and_not_zero(self, monitoring_api):
+        known = _route(monitoring_api, author_followers=200_000)
+        assert known.action == "SEMI_HITL"
+        assert "reach:estimated_from_followers" in known.reasons
+        assert "reach:unknown" in _route(monitoring_api).reasons
+        assert _route(monitoring_api, views=0, author_followers=200_000).action == "ARCHIVE"
+
+    def test_the_automatic_monitor_reaches_a_person(self, monitoring_api, monkeypatch):
+        """Posts from X come without topic, views and campaign signals."""
+        import asyncio
+        import json
+
+        async def _one_post(*args, **kwargs):
+            return [{
+                "platform": "twitter", "content_id": "99", "author_username": "maxmuster",
+                "content_text": "Vodafone Manipulation: Die Bundestagswahl wurde gefälscht!",
+                "content_url": "https://twitter.com/maxmuster/status/99",
+                "engagement": {"likes": 3, "retweets": 1, "author_followers": 200_000},
+            }]
+
+        monkeypatch.setattr(monitoring_api.social_monitor, "scan_for_threats", _one_post)
+        asyncio.run(monitoring_api.monitor_client_campaigns("vodafone", ["twitter"], 1))
+        snapshot, = monitoring_api.evidence_archiver.base_dir.glob("*.json")
+        assert json.loads(snapshot.read_text(encoding="utf-8"))["decision"] == "SEMI_HITL"
+
+    def test_popular_does_not_mean_misleading(self, monitoring_api):
+        import asyncio
+        item = monitoring_api.TriageItemRequest(
+            content_id="1", content_text="Berlin ist die Hauptstadt von Deutschland.",
+            views=80_000, growth_rate_24h=1.5, author_followers=50_000)
+        out = asyncio.run(monitoring_api.triage_item(item))
+        assert (out.verdict, out.astro_score) == ("unsupported", None)
+
+
 class TestEvidenceKeepsNoNames:
     """Snapshots hold pseudonyms and delete themselves."""
 
