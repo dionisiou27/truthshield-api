@@ -2,6 +2,22 @@
 
 ## 2026-12-27
 
+### Whitepaper separates what is built from what is planned
+
+#### Changed
+- **Four-eyes principle** (`docs/STRATEGIC_WHITEPAPER.md`, 5.2.5). Marked as
+  planned, because the code asks for one reviewer only.
+- **Personal data** (section 8). "No personal user data collected" did not hold.
+  Evidence snapshots keep the text and the id of a post, which is personal data
+  even with a pseudonym. The section now names the safeguards instead.
+- **EU data residency** (section 8). Marked as planned. Texts go to external AI
+  and search services, and the code sets no EU region for them.
+- **Horizon Europe proposal** (section 1). Submitted on 23 September 2026, no
+  longer "preparing".
+- **Roadmap** (section 11). The pre-seed round, the hardening of the prototype,
+  the first live version on TikTok and everything that depends on it no longer
+  carry a date. They were planned for the second half of 2026.
+
 ### Verdicts and sources say only what was checked
 
 Fixed word rules marked true statements as misinformation, replies argued
