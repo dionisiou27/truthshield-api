@@ -131,13 +131,12 @@ SPICY = "spicy"         # "Wild claim. Reality check:"
 ```
 
 **Hard Tone Rules (`allowed_tones`, applied before sampling, not learnable):**
-- Hate, threats, atrocity denial → FIRM only (clear boundary)
-- High risk, mass violence or an open verdict → FIRM or EMPATHIC (no jokes)
+- High risk, hate, threats, atrocity denial → FIRM only (clear boundary)
+- Mass violence mentioned or an open verdict → FIRM or EMPATHIC (no jokes)
 
 **Context-Based Soft Nudges (within the allowed tones):**
 - Health/science claims → EMPATHIC preference
 - Conspiracy claims → WITTY/SPICY preference
-- High risk → FIRM preference
 
 **Source Mix Strategies:**
 - `institution_heavy` - Prioritize PRIMARY_INSTITUTION

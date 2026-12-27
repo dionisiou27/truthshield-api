@@ -6,13 +6,13 @@ import logging
 from src.core.ai_engine import Source
 from src.ml.guardian.source_ranker import (
     SourceCandidate,
-    SourceClass,
     SourceRanker,
     RankerConfig,
-    DOMAIN_WHITELIST,
 )
 
 logger = logging.getLogger(__name__)
+
+_classifier = SourceRanker()
 
 
 def _parse_date(date_str: Optional[str]) -> Optional[date]:
@@ -27,19 +27,12 @@ def _parse_date(date_str: Optional[str]) -> Optional[date]:
 
 def source_to_candidate(src: Source, rank: int = 0) -> SourceCandidate:
     """Convert ai_engine Source to SourceRanker SourceCandidate."""
-    url_lower = src.url.lower()
-    source_class = SourceClass.UNKNOWN
-
-    for domain, sc in DOMAIN_WHITELIST.items():
-        if domain in url_lower:
-            source_class = sc
-            break
-
     return SourceCandidate(
         url=src.url,
         title=src.title,
         snippet=src.snippet,
-        source_class=source_class,
+        # By domain only. "example.org/who.int/x" is not the WHO.
+        source_class=_classifier.classify_source(src.url),
         published_at=_parse_date(src.date_published),
         retrieval_rank=rank,
     )

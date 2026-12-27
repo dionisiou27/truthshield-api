@@ -228,15 +228,16 @@ class GuardianBandit:
         """
         Tones that fit the claim at all.
 
-        - Hate, threats and atrocity denial: firm only
-        - High risk, mass violence or an open verdict: no witty or spicy tone
+        - High risk, hate, threats and atrocity denial: firm only
+        - Mass violence mentioned or an open verdict: no witty or spicy tone
         - Everything else: all tones, the bandit decides
         """
         if context is None:
             return set(self.tone_arms)
-        if (context.claim_type or "").lower() in FIRM_ONLY_CLAIM_TYPES:
+        if ((context.claim_type or "").lower() in FIRM_ONLY_CLAIM_TYPES
+                or (context.risk_level or "").lower() in ("high", "critical")):
             return {ToneVariant.FIRM}
-        if not context.humour_allowed or (context.risk_level or "").lower() in ("high", "critical"):
+        if not context.humour_allowed:
             return set(SERIOUS_TONES)
         return set(self.tone_arms)
 
