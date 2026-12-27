@@ -7,8 +7,12 @@ political astroturfing, and logical contradictions in text.
 Extracted from ai_engine.py for maintainability.
 Note: For network-level coordinated behavior detection,
 see src/core/coordinated_behavior.py (14-feature weighted model).
+
+These are word-level checks. They say something about style, nothing about
+truth. Use them as hints for a reviewer, never to set or change a verdict.
 """
 
+import re
 from typing import Dict, List, Optional, Any
 
 # ---------------------------------------------------------------------------
@@ -185,18 +189,18 @@ def detect_astroturfing_indicators(
 # Logical Contradiction Detection
 # ---------------------------------------------------------------------------
 
+# Only "X and Y" counts, in either order. Both words somewhere in the text is
+# not enough: "Fake news is a real danger" does not contradict itself.
 CONTRADICTION_PAIRS = [
-    ("dead", "alive"), ("alive", "dead"),
-    ("true", "false"), ("false", "true"),
-    ("real", "fake"), ("fake", "real"),
-    ("exists", "doesn't exist"), ("doesn't exist", "exists"),
-    ("happened", "didn't happen"), ("didn't happen", "happened"),
-    ("working", "broken"), ("broken", "working"),
-    ("safe", "dangerous"), ("dangerous", "safe"),
-    ("proven", "unproven"), ("unproven", "proven"),
-    ("confirmed", "denied"), ("denied", "confirmed"),
-    ("yes", "no"), ("no", "yes"),
-    ("and not", "and"), ("not", "and not"),
+    ("dead", "alive"),
+    ("true", "false"),
+    ("real", "fake"),
+    ("exists", "doesn't exist"),
+    ("happened", "didn't happen"),
+    ("working", "broken"),
+    ("safe", "dangerous"),
+    ("proven", "unproven"),
+    ("confirmed", "denied"),
 ]
 
 AMBIGUOUS_PHRASES = [
@@ -208,12 +212,14 @@ AMBIGUOUS_PHRASES = [
 
 
 def detect_logical_contradictions(text: str) -> Dict[str, Any]:
-    """Detect logical contradictions in the text."""
-    text_lower = text.lower()
+    """Find wording that calls one thing two opposite things at once."""
+    text_lower = text.lower().replace("’", "'")
 
     found_contradictions = [
-        f"{a} and {b}" for a, b in CONTRADICTION_PAIRS
-        if a in text_lower and b in text_lower
+        f"{a} and {b}"
+        for pair in CONTRADICTION_PAIRS
+        for a, b in (pair, pair[::-1])
+        if re.search(rf"\b{re.escape(a)}\s+and\s+{re.escape(b)}\b", text_lower)
     ]
     found_ambiguous = [p for p in AMBIGUOUS_PHRASES if p in text_lower]
 
@@ -224,3 +230,23 @@ def detect_logical_contradictions(text: str) -> Dict[str, Any]:
         "ambiguous_phrases": found_ambiguous,
         "logical_consistency_score": 0.0 if found_contradictions or found_ambiguous else 1.0,
     }
+
+
+# ---------------------------------------------------------------------------
+# Hints for the human reviewer
+# ---------------------------------------------------------------------------
+
+def collect_review_hints(text: str) -> List[str]:
+    """Word-level signals in one flat list. Hints only, never part of a verdict."""
+    contradictions = detect_logical_contradictions(text)
+    style = detect_astroturfing_indicators(text)
+
+    hints = [f"possible contradiction: {c}" for c in contradictions["contradictions"]]
+    if not hints:
+        hints = [f"ambiguous wording: {p}" for p in contradictions["ambiguous_phrases"]]
+    if style["is_likely_astroturfing"]:
+        phrases = style["coordinated_phrases"] + style["astroturf_patterns"]
+        hints.append(f"campaign-like wording: {', '.join(dict.fromkeys(phrases))}")
+    if style["political_astroturfing"]["is_political_astroturfing"]:
+        hints.append("accusation against a politician in campaign-like wording")
+    return hints

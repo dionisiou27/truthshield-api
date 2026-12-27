@@ -77,6 +77,13 @@ class ToneVariant(str, Enum):
     SPICY = "spicy"
 
 
+# Tone rules that learning cannot undo. They narrow the choice before sampling.
+FIRM_ONLY_CLAIM_TYPES = frozenset({
+    "hate_or_dehumanization", "threat_or_incitement", "atrocity_denial",
+})
+SERIOUS_TONES = frozenset({ToneVariant.FIRM, ToneVariant.EMPATHIC})
+
+
 class SourceMixStrategy(str, Enum):
     """Source selection strategies."""
     INSTITUTION_HEAVY = "institution_heavy"  # Prioritize PRIMARY_INSTITUTION
@@ -131,6 +138,7 @@ class BanditContext(BaseModel):
     language: str = "de"
     time_of_day: int = 12  # 0-23
     thread_sentiment: float = 0.0  # -1 to 1
+    humour_allowed: bool = True  # False for mass violence or an open verdict
 
 
 class BanditDecision(BaseModel):
@@ -216,9 +224,25 @@ class GuardianBandit:
                 f"{self.engagement_weights}"
             )
 
+    def allowed_tones(self, context: Optional[BanditContext] = None) -> Set[ToneVariant]:
+        """
+        Tones that fit the claim at all.
+
+        - Hate, threats and atrocity denial: firm only
+        - High risk, mass violence or an open verdict: no witty or spicy tone
+        - Everything else: all tones, the bandit decides
+        """
+        if context is None:
+            return set(self.tone_arms)
+        if (context.claim_type or "").lower() in FIRM_ONLY_CLAIM_TYPES:
+            return {ToneVariant.FIRM}
+        if not context.humour_allowed or (context.risk_level or "").lower() in ("high", "critical"):
+            return set(SERIOUS_TONES)
+        return set(self.tone_arms)
+
     def select_tone(self, context: Optional[BanditContext] = None) -> ToneVariant:
         """
-        Select tone variant using Thompson Sampling.
+        Select tone variant using Thompson Sampling, within allowed_tones().
 
         Args:
             context: Optional context for contextual selection
@@ -258,8 +282,8 @@ class GuardianBandit:
                 # No adjustment - let Thompson Sampling explore freely
                 pass
 
-        # Select arm with highest sample
-        selected = max(samples, key=samples.get)
+        # Select the allowed arm with the highest sample
+        selected = max(self.allowed_tones(context), key=samples.get)
         logger.debug("Tone selection: %s (samples: %s)", selected, samples)
 
         return selected

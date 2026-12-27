@@ -128,7 +128,7 @@ Notes and limits:
 |-----------|---------|
 | Google Fact Check / Custom Search, News API, ClaimBuster, MediaWiki, CORE | fail per call, are caught, and simply contribute no sources |
 | RSS freshness (`src/services/rss_freshness.py`) | no fresh coverage; territorial claims lose the freshness/corroboration boost |
-| Built-in institutional sources (EU Parliament, Commission, FRA, Correctiv, Snopes, …) | still shown — the demo never looks empty |
+| Built-in institutional sources (EU Parliament, Commission, FRA, Correctiv, Snopes, …) | still listed as background. They do not count as sources for the claim, so the counter shows 0 |
 | Image/OCR endpoint | unavailable unless `requirements.txt` was installed |
 
 Front-end assets: Tailwind is vendored in `docs/vendor/` (see the README there)
@@ -155,6 +155,7 @@ which is a cosmetic difference only.
 | `❌ Offline` next to *Test* | API not running, or wrong port selected | Start the API; the dropdown must show the origin the page is served from |
 | Page loads unstyled | vendored Tailwind missing | Restore `docs/vendor/tailwind.min.js` (see `docs/vendor/README.md`) |
 | "Response generation temporarily unavailable" | mode C — no reachable LLM | Set `OPENAI_API_KEY`, or `OPENAI_BASE_URL` to a local model |
+| A verdict, but no Guardian response | The claim was rated likely true, or a fixed rule and the analysis disagree | Expected. See `details.no_response_reason` in *Show Raw JSON* |
 | `/health` shows `llm: misconfigured` | `OPENAI_MODEL_GENERATION` is not on the account | Set a model id the account actually has |
 | Works in Chrome, not in Safari | mixed content from the https page to `http://localhost` | Present via `http://localhost:8000/demo` |
 | `ModuleNotFoundError: tweepy` | dependencies incomplete | `pip install -r requirements-demo.txt` |

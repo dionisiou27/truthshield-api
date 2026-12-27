@@ -1296,13 +1296,20 @@
             // confidence may be null (no verdict issued) — show a neutral dash, never 0%/–%.
             const hasConfidence = typeof factCheck.confidence === 'number';
             const confidence = hasConfidence ? Math.round(factCheck.confidence * 100) : null;
-            // Task 15: "Verified Sources" = claim-specific evidence only; institutions are secondary.
-            const claimSpecific = data?.details?.claim_specific_evidence || [];
+            // A source is a page that was found for this claim. Homepages of institutions
+            // are listed separately and do not count, nobody read them for this claim.
+            const sources = data?.details?.claim_specific_evidence || [];
             const background = data?.details?.background_institutions || [];
-            const sources = claimSpecific.length
-                ? claimSpecific
-                : (data?.details?.verified_sources || factCheck.sources || []);
-            const sourcesCount = (factCheck.sources || data?.details?.verified_sources || sources || []).length;
+            const sourcesCount = sources.length;
+            const t = (en, de) => (lang === 'de') ? de : en;
+            const noReply = {
+                claim_likely_true: t(
+                    'No counter-speech needed. The analysis rates this claim as likely true.',
+                    'Keine Gegenrede nötig. Die Analyse stuft diese Aussage als wahrscheinlich wahr ein.'),
+                rule_and_analysis_disagree: t(
+                    'No draft. A fixed rule and the analysis disagree, so a person has to decide.',
+                    'Kein Entwurf. Feste Regel und Analyse widersprechen sich, deshalb entscheidet ein Mensch.'),
+            }[data?.details?.no_response_reason] || '';
             const processingTime = data?.processing_time_ms || '–';
 
             // Determine verdict based on category AND confidence
@@ -1369,6 +1376,10 @@
                     </div>
                     <p class="text-paragraph text-sm">${escapeHtml(aiResponse)}</p>
                 </div>
+                ` : noReply ? `
+                <div class="bg-primary/5 border border-primary/20 rounded-lg p-4 mb-4">
+                    <p class="text-paragraph text-sm">${escapeHtml(noReply)}</p>
+                </div>
                 ` : ''}
 
                 ${(() => {
@@ -1378,15 +1389,14 @@
                         <a href="${escapeHtml(s.url || '#')}" target="_blank" class="block text-xs text-accent hover:underline truncate">
                             📎 ${escapeHtml(s.title || s.url || 'Source')}${fmtAuth(s)}
                         </a>`;
-                    let html = '';
-                    if (sources.length > 0) {
-                        html += `
+                    let html = `
                         <div class="border-t border-gray-200 pt-4">
-                            <div class="text-sm font-semibold text-primary mb-2">Verified Sources:</div>
-                            <div class="space-y-2">${sources.slice(0, 3).map(link).join('')}</div>
+                            <div class="text-sm font-semibold text-primary mb-2">${t('Sources found for this claim', 'Gefundene Quellen zu dieser Aussage')}</div>
+                            ${sources.length > 0
+                                ? `<div class="space-y-2">${sources.slice(0, 3).map(link).join('')}</div>`
+                                : `<p class="text-xs text-paragraph">${t('None. The analysis found no page about this claim.', 'Keine. Die Analyse hat keine Seite zu dieser Aussage gefunden.')}</p>`}
                         </div>`;
-                    }
-                    // Background institutions are shown separately, never as "verified" evidence.
+                    // Background institutions are shown separately, never as evidence.
                     if (background.length > 0) {
                         html += `
                         <div class="border-t border-gray-200 pt-4 mt-4">

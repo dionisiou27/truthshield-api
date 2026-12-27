@@ -23,6 +23,23 @@ class ClaimType(str, Enum):
     SCIENCE_DENIAL = "science_denial"
     CONSPIRACY_THEORY = "conspiracy_theory"
     FOREIGN_INFLUENCE = "foreign_influence"
+    ATROCITY_DENIAL = "atrocity_denial"
+
+
+# Most serious type first. Callers treat claim_types[0] as the main type.
+CLAIM_TYPE_PRIORITY = [
+    ClaimType.THREAT_OR_INCITEMENT,
+    ClaimType.HATE_OR_DEHUMANIZATION,
+    ClaimType.ATROCITY_DENIAL,
+    ClaimType.DELEGITIMIZATION_FRAME,
+    ClaimType.HEALTH_MISINFORMATION,
+    ClaimType.SCIENCE_DENIAL,
+    ClaimType.CONSPIRACY_THEORY,
+    ClaimType.FOREIGN_INFLUENCE,
+    ClaimType.POLICY_AID_OVERSIGHT,
+    ClaimType.BLANKET_GENERALIZATION,
+    ClaimType.OPINION_WITH_FACTUAL_PREMISE,
+]
 
 
 class RiskLevel(str, Enum):
@@ -119,6 +136,7 @@ class ClaimAnalysis(BaseModel):
     temporal_mode: TemporalMode = TemporalMode.ARCHIVE_OK
     temporal_signals: List[str] = []   # Detected time markers
     is_territorial: bool = False       # Territorial control claim flag
+    is_sensitive: bool = False         # Mass violence is mentioned, no humour
     # IO (Information Operation) awareness - WEIGHTED scoring
     io_score: float = 0.0              # Weighted IO score (0.0-1.0)
     io_indicators: List[str] = []      # Why we think it's IO
@@ -225,6 +243,33 @@ CONSPIRACY_PATTERNS = {
         r"\b(flat\s*earth|moon\s*landing.*fake|reptilian)\b",
     ]
 }
+
+# =============================================================================
+# MASS VIOLENCE - decides tone and risk, never the verdict
+# =============================================================================
+# Any mention of mass violence rules out humour, whatever the claim says.
+SENSITIVE_TOPIC_PATTERN = (
+    r"\b(?:bucha|butscha|butcha|srebrenica|holocaust|shoah|auschwitz|treblinka)\b|\bбуч[аеиоу]"
+    r"|\bmassacre|massaker|\bgenocid|\bgenozid|v(?:ö|oe)lkermord"
+    r"|\bwar\s+crime|kriegsverbrechen|\bmass\s+graves?\b|massengr(?:a|ä|ae)b"
+    r"|\batrocit|gr(?:ä|ae)ueltat|gas\s*chamber|gaskammer|torture\s+chamber|folterkammer"
+)
+
+# The type "atrocity denial" is kept to events that international courts or UN
+# inquiries have established. Disputed cases must not get this label.
+_ESTABLISHED_ATROCITIES = (
+    r"\b(?:bucha|butscha|butcha|srebrenica|holocaust|shoah|auschwitz|treblinka)\b"
+    r"|\bбуч[аеиоу]|gas\s*chamber|gaskammer|\brwanda\w*\s+genocide|v(?:ö|oe)lkermord\s+in\s+ruanda"
+)
+_DENIAL_WORDS = (
+    r"\bstaged\b|\binszenier|\bfaked?\b|\bhoax\b|\bfalse[\s-]flag|\bfabricat|\bfabriziert"
+    r"|\binvented\b|\bmade\s+up\b|\berfunden|\bmyth|\blie\b|\bl(?:ü|ue)ge"
+    r"|\bnever\s+(?:happened|existed)|\b(?:didn't|did\s+not)\s+happen"
+    r"|\b(?:nie|niemals|nicht)\s+(?:passiert|geschehen|stattgefunden|gegeben)|\bgab\s+es\s+nie"
+    r"|\b(?:crisis|paid)\s+actors?\b|\bkrisenschauspieler|\bbezahlte\s+schauspieler"
+)
+_ATROCITY_DENIAL = rf"^(?=[\s\S]*(?:{_ESTABLISHED_ATROCITIES}))(?=[\s\S]*(?:{_DENIAL_WORDS}))"
+ATROCITY_DENIAL_PATTERNS = {"de": [_ATROCITY_DENIAL], "en": [_ATROCITY_DENIAL]}
 
 # =============================================================================
 # TEMPORAL / VOLATILITY PATTERNS - TikTok Time-Awareness
@@ -383,6 +428,7 @@ CLAIM_TYPE_VOLATILITY = {
     ClaimType.CONSPIRACY_THEORY: ClaimVolatility.LOW,
     ClaimType.HATE_OR_DEHUMANIZATION: ClaimVolatility.STABLE,
     ClaimType.THREAT_OR_INCITEMENT: ClaimVolatility.MEDIUM,
+    ClaimType.ATROCITY_DENIAL: ClaimVolatility.STABLE,  # Established by courts or the UN
 }
 
 
@@ -401,6 +447,7 @@ class ClaimRouter:
             ClaimType.BLANKET_GENERALIZATION: GENERALIZATION_PATTERNS,
             ClaimType.HEALTH_MISINFORMATION: HEALTH_MISINFO_PATTERNS,
             ClaimType.CONSPIRACY_THEORY: CONSPIRACY_PATTERNS,
+            ClaimType.ATROCITY_DENIAL: ATROCITY_DENIAL_PATTERNS,
         }
         self.territorial_patterns = TERRITORIAL_PATTERNS
         self.live_patterns = LIVE_SIGNAL_PATTERNS
@@ -462,7 +509,7 @@ class ClaimRouter:
         return unique_keywords[:15]
 
     def classify_claim(self, text: str) -> List[ClaimType]:
-        """Classify claim into types (multi-label)."""
+        """Classify claim into types (multi-label), most serious type first."""
         language = self.detect_language(text)
         text_lower = text.lower()
         detected_types: Set[ClaimType] = set()
@@ -474,13 +521,21 @@ class ClaimRouter:
                     detected_types.add(claim_type)
                     break
 
-        return list(detected_types)
+        return sorted(detected_types, key=CLAIM_TYPE_PRIORITY.index)
+
+    def mentions_mass_violence(self, text: str) -> bool:
+        """True when a claim is about mass violence, whatever it says about it."""
+        return re.search(SENSITIVE_TOPIC_PATTERN, text or "", re.IGNORECASE) is not None
 
     def assess_risk_level(self, claim_types: List[ClaimType]) -> RiskLevel:
         """Assess risk level based on claim types."""
         # Critical types
         critical_types = {ClaimType.THREAT_OR_INCITEMENT}
-        high_types = {ClaimType.HATE_OR_DEHUMANIZATION, ClaimType.DELEGITIMIZATION_FRAME}
+        high_types = {
+            ClaimType.HATE_OR_DEHUMANIZATION,
+            ClaimType.DELEGITIMIZATION_FRAME,
+            ClaimType.ATROCITY_DENIAL,
+        }
         medium_types = {
             ClaimType.HEALTH_MISINFORMATION,
             ClaimType.CONSPIRACY_THEORY,
@@ -1047,6 +1102,7 @@ class ClaimRouter:
             temporal_mode=temporal_mode,
             temporal_signals=temporal_signals,
             is_territorial=is_territorial,
+            is_sensitive=self.mentions_mass_violence(claim_text),
             # IO awareness - WEIGHTED scoring
             io_score=io_score,
             io_indicators=io_indicators,

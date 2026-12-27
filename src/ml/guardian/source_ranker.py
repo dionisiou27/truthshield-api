@@ -72,6 +72,16 @@ GUARDIAN_SOURCE_PROFILES: Dict[str, List[str]] = {
         "amnesty.org",
     ],
 
+    # Denial of established atrocities
+    "atrocity_denial": [
+        "ohchr.org",
+        "icc-cpi.int",          # International Criminal Court
+        "euvsdisinfo.eu",
+        "bpb.de",
+        "hrw.org",
+        "amnesty.org",
+    ],
+
     # Delegitimization & Policy Framing
     "delegitimization_frame": [
         "transparency.org",     # Transparency International
@@ -207,6 +217,7 @@ DOMAIN_WHITELIST: Dict[str, SourceClass] = {
     "fra.europa.eu": SourceClass.PRIMARY_INSTITUTION,  # EU Fundamental Rights Agency
     "un.org": SourceClass.PRIMARY_INSTITUTION,
     "ohchr.org": SourceClass.PRIMARY_INSTITUTION,  # UN Human Rights
+    "icc-cpi.int": SourceClass.PRIMARY_INSTITUTION,  # International Criminal Court
     "who.int": SourceClass.PRIMARY_INSTITUTION,
     "unesco.org": SourceClass.PRIMARY_INSTITUTION,
     "gov.uk": SourceClass.PRIMARY_INSTITUTION,

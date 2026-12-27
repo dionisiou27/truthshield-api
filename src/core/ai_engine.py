@@ -5,7 +5,6 @@ from typing import Dict, List, Optional, Tuple, Any
 from datetime import datetime
 import json
 from urllib.parse import quote
-import unicodedata
 
 # ADD THESE LINES:
 from dotenv import load_dotenv
@@ -28,11 +27,16 @@ from src.ml.learning.bandit import (
 from src.ml.guardian.source_ranker import (
     SourceRanker, SourceClass, SOURCE_CLASS_WEIGHTS, RETRIEVAL_ONLY_SOURCES,
 )
+from src.core.known_narratives import KnownNarrative, match_known_narrative
 from src.core.personas import COMPANY_PERSONAS
+from src.core.source_selection import (
+    MAX_NAMED_SOURCES, claim_topics, is_claim_specific, source_line, with_source_line,
+)
 from src.core.constraints import append_ai_disclosure
 from src.core.config import settings
 from src.core.llm_health import classify_llm_error
 from src.core.text_detection import (
+    collect_review_hints,
     detect_political_astroturfing,
     detect_astroturfing_indicators,
     detect_logical_contradictions,
@@ -71,6 +75,8 @@ class FactCheckResult(BaseModel):
     category: str  # "misinformation", "satire", "misleading", "true", "analysis_unavailable"
     sources: List[Source] = []
     processing_time_ms: int
+    # Word-level signals for the human reviewer. Never part of the verdict.
+    review_hints: List[str] = []
 
 class AIInfluencerResponse(BaseModel):
     """AI-generated brand influencer response"""
@@ -83,7 +89,8 @@ class AIInfluencerResponse(BaseModel):
     bot_type: Optional[str] = None  # Added for Guardian Avatar
     # P0.5 Task 12: honest degraded-mode reporting.
     degraded: bool = False
-    degradation_reason: Optional[str] = None  # "llm_unavailable" | "llm_timeout" | "llm_error"
+    # "llm_unavailable" | "llm_timeout" | "llm_error" | "analysis_unavailable"
+    degradation_reason: Optional[str] = None
 
 AVATAR_COMPANIES = {"GuardianAvatar", "PolicyAvatar", "MemeAvatar", "EuroShieldAvatar", "ScienceAvatar"}
 
@@ -95,7 +102,7 @@ TIKTOK_OUTPUT_RULES = {
         "max_chars": 450
     },
     "sources": {
-        "required": 3,
+        "max": MAX_NAMED_SOURCES,  # only sources that were found, never padded
         "format": "Quellen: A | B | C"  # or "Sources: A | B | C" for EN
     },
     "learning_mode": "dynamic",
@@ -153,8 +160,6 @@ class TruthShieldAI:
         - is_claim_specific: True only when the URL has an article path (not a homepage).
         - Placeholder dates ("2024-01-01") on static profile sources become null.
         """
-        from urllib.parse import urlparse
-
         for s in (sources or []):
             authority = self._authority_for_url(s.url)
             s.authority_score = authority
@@ -166,18 +171,18 @@ class TruthShieldAI:
             )
             s.usage_type = "RETRIEVAL" if is_retrieval_only else "AUTHORITY"
 
-            # Claim-specific = has a non-empty URL path beyond the bare domain.
-            try:
-                path = urlparse(s.url).path.strip("/")
-            except Exception:
-                path = ""
-            s.is_claim_specific = bool(path)
+            s.is_claim_specific = is_claim_specific(s.url)
 
             # Drop placeholder publication dates on background/static sources.
             if s.date_published in ("2024-01-01", ""):
                 s.date_published = None
 
         return sources
+
+    @staticmethod
+    def _citable(sources: Optional[List["Source"]]) -> List["Source"]:
+        """Sources a reply may name. Wikipedia and Wikidata are background only."""
+        return [s for s in (sources or []) if s.usage_type != "RETRIEVAL"]
 
     def setup_openai(self):
         """Initialize OpenAI client"""
@@ -589,16 +594,23 @@ The claim is part of a coordinated narrative campaign.
         start_time = datetime.now()
         
         try:
-            # Step 1: Analyze claim with AI
-            analysis = await self._analyze_with_ai(text, company)
+            # Step 1: Analyze claim with AI. The word-level hints inform the
+            # model and the reviewer, they have no say in the verdict.
+            hints = collect_review_hints(text)
+            analysis = await self._analyze_with_ai(text, company, hints)
             
-            # Step 2: Search for supporting sources
+            # Step 2: Search for sources, add official records on known narratives
             sources = await self._search_sources(text, company)
+            known = match_known_narrative(text)
+            if known:
+                sources = self._add_official_records(known.narrative, sources)
             sources = self._finalize_sources(sources)
 
             # Step 3: Determine final verdict
             verdict = self._determine_verdict(analysis, sources)
-            verdict = self._apply_special_case_overrides(text, sources, verdict)
+            if known and known.repeated:
+                hints.append(f"repeats a known false narrative: {known.narrative.key}")
+                verdict = self._confirm_known_narrative(known.narrative, verdict)
 
             processing_time = (datetime.now() - start_time).total_seconds() * 1000
 
@@ -608,7 +620,8 @@ The claim is part of a coordinated narrative campaign.
                 explanation=verdict["explanation"],
                 category=verdict["category"],
                 sources=sources,
-                processing_time_ms=int(processing_time)
+                processing_time_ms=int(processing_time),
+                review_hints=hints
             )
 
         except Exception as e:
@@ -635,49 +648,23 @@ The claim is part of a coordinated narrative campaign.
         """Detect logical contradictions in the text"""
         return detect_logical_contradictions(text)
     
-    async def _analyze_with_ai(self, text: str, company: str = "GuardianAvatar") -> Dict:
-        """Enhanced AI analysis with better prompting for clear misinformation detection"""
+    async def _analyze_with_ai(self, text: str, company: str = "GuardianAvatar",
+                               review_hints: Optional[List[str]] = None) -> Dict:
+        """Rate how plausible a claim is. Only the analysis itself sets the rating."""
         if not self.openai_client:
             return {"assessment": "limited", "reasoning": "No AI available", "llm_ran": False}
-        
-        # First check for logical contradictions and astroturfing
-        contradiction_analysis = self._detect_logical_contradictions(text)
-        astroturfing_analysis = self._detect_astroturfing_indicators(text)
-        
+
         try:
             # Adjust prompt based on company type
             if company in AVATAR_COMPANIES:
                 # Universal fact-checking prompt for all bot personas
-                # Add contradiction and astroturfing context to prompt
-                contradiction_context = ""
-                if contradiction_analysis["has_contradictions"]:
-                    contradiction_context = f"""
-                
-                ⚠️ LOGICAL CONTRADICTION DETECTED:
-                This claim contains contradictory terms: {', '.join(contradiction_analysis['contradictions'])}
-                This makes the claim logically impossible and should be flagged as misinformation.
+                hint_context = ""
+                if review_hints:
+                    hint_context = f"""
+                STYLE HINTS from a simple word check: {"; ".join(review_hints)}.
+                The check is rough and often wrong. Style says nothing about truth.
                 """
-                elif contradiction_analysis["has_ambiguous_phrasing"]:
-                    contradiction_context = f"""
-                
-                ⚠️ AMBIGUOUS PHRASING DETECTED:
-                This claim uses confusing language: {', '.join(contradiction_analysis['ambiguous_phrases'])}
-                This appears to be intentionally misleading and should be flagged as misinformation.
-                """
-                
-                astroturfing_context = ""
-                if astroturfing_analysis["is_likely_astroturfing"]:
-                    astroturfing_context = f"""
-                
-                🎭 ASTROTURFING INDICATORS DETECTED:
-                This content shows signs of coordinated disinformation (astroturfing):
-                - Coordinated language: {', '.join(astroturfing_analysis['coordinated_phrases'])}
-                - Emotional manipulation: {', '.join(astroturfing_analysis['emotional_triggers'])}
-                - Astroturf patterns: {', '.join(astroturfing_analysis['astroturf_patterns'])}
-                - Suspicious repetition: {', '.join(astroturfing_analysis['suspicious_repetition'])}
-                This appears to be artificially manufactured "grassroots" content and should be flagged as coordinated disinformation.
-                """
-                
+
                 # Get persona info
                 persona = self.company_personas.get(company, self.company_personas["GuardianAvatar"])
                 
@@ -689,9 +676,10 @@ The claim is part of a coordinated narrative campaign.
                 
                 Analyze this claim for factual accuracy:
                 "{text}"
-                {contradiction_context}
-                {astroturfing_context}
-                
+                {hint_context}
+                Judge what the statement says as a whole. A statement that reports,
+                denies or corrects a false story is not false itself.
+
                 ANALYSIS CRITERIA:
                 1. Is this claim supported by verifiable facts?
                 2. Are there sensational/inflammatory terms without basis?
@@ -776,35 +764,6 @@ The claim is part of a coordinated narrative campaign.
             content = content.strip()
             result = json.loads(content)
             
-            # Override plausibility score for logical contradictions
-            if contradiction_analysis["has_contradictions"] or contradiction_analysis["has_ambiguous_phrasing"]:
-                result["plausibility_score"] = 0  # Logically impossible
-                result["red_flags"] = result.get("red_flags", []) + ["logical_contradiction"]
-                result["misinformation_indicators"] = result.get("misinformation_indicators", []) + ["contradictory_claim"]
-                result["reasoning"] = f"LOGICAL CONTRADICTION: {result.get('reasoning', '')} This claim contains contradictory terms that make it logically impossible."
-            
-            # Override plausibility score for astroturfing
-            elif astroturfing_analysis["is_likely_astroturfing"]:
-                result["plausibility_score"] = max(0, result.get("plausibility_score", 50) - 40)  # Reduce by 40 points
-                result["red_flags"] = result.get("red_flags", []) + ["astroturfing_indicators"]
-                result["misinformation_indicators"] = result.get("misinformation_indicators", []) + ["coordinated_disinformation"]
-                result["reasoning"] = f"ASTROTURFING DETECTED: {result.get('reasoning', '')} This content shows signs of coordinated disinformation with artificial 'grassroots' language patterns."
-            
-            # Special handling for political astroturfing
-            political_astroturfing = astroturfing_analysis.get("political_astroturfing", {})
-            if political_astroturfing.get("is_political_astroturfing", False):
-                result["plausibility_score"] = 5  # Very low plausibility for political astroturfing
-                result["red_flags"] = result.get("red_flags", []) + ["political_astroturfing", "unsubstantiated_corruption_claims"]
-                result["misinformation_indicators"] = result.get("misinformation_indicators", []) + ["coordinated_political_smear", "astroturfing"]
-                
-                # Differentiate between elected and appointed officials
-                if political_astroturfing.get("targets_elected_politician", False):
-                    result["reasoning"] = f"POLITICAL ASTROTURFING DETECTED: This appears to be coordinated disinformation targeting elected politicians with unsubstantiated corruption claims. {result.get('reasoning', '')}"
-                elif political_astroturfing.get("targets_appointed_official", False):
-                    result["reasoning"] = f"POLITICAL ASTROTURFING DETECTED: This appears to be coordinated disinformation targeting appointed officials with unsubstantiated corruption claims. Note: Appointed officials have less direct democratic legitimacy than elected politicians. {result.get('reasoning', '')}"
-                else:
-                    result["reasoning"] = f"POLITICAL ASTROTURFING DETECTED: This appears to be coordinated disinformation targeting legitimate politicians with unsubstantiated corruption claims. {result.get('reasoning', '')}"
-
             result["llm_ran"] = True
             return result
 
@@ -826,13 +785,7 @@ The claim is part of a coordinated narrative campaign.
         """Search for sources to verify the claim using real fact-checking APIs and scrapers"""
         try:
             self.last_mediawiki_results = []
-            # For political astroturfing claims, return minimal sources since they're not fact-checkable
-            text_lower = query.lower()
-            if any(politician in text_lower for politician in ["ursula", "von der leyen", "merkel", "biden", "trump", "macron"]):
-                if any(term in text_lower for term in ["corrupt", "crooked", "dirty", "shady"]):
-                    # This is likely political astroturfing - return minimal sources
-                    return []
-            
+
             # Trim overly long queries for site search endpoints
             truncated_query = (query or "").strip()
             if len(truncated_query) > 120:
@@ -1056,7 +1009,7 @@ The claim is part of a coordinated narrative campaign.
         """
         sources = []
         text_lower = query.lower()
-        
+
         # Define bot-specific source priorities
         bot_sources = {
             "EuroShieldAvatar": {
@@ -1167,25 +1120,14 @@ The claim is part of a coordinated narrative campaign.
 
         # For GuardianAvatar: Check claim type and add appropriate primary authorities FIRST
         if company == "GuardianAvatar":
-            # Health misinformation detection
-            health_keywords = ["vaccine", "impf", "mrna", "covid", "corona", "virus", "medic", "health",
-                               "microchip", "chip", "autism", "autis", "5g", "pfizer", "moderna", "biontech"]
-            if any(kw in text_lower for kw in health_keywords):
+            topics = claim_topics(query)
+            if "health" in topics:
                 logger.info("🏥 Health claim detected - adding WHO/EMA/RKI as primary sources")
                 sources.extend(bot_config.get("health_primaries", []))
-
-            # Science denial detection
-            science_keywords = ["climate", "klima", "earth", "erde", "evolution", "moon", "mond",
-                                "flat", "flach", "nasa", "space", "weltraum", "co2", "warming"]
-            if any(kw in text_lower for kw in science_keywords):
+            if "science" in topics:
                 logger.info("🔬 Science claim detected - adding IPCC/NASA/Nature as primary sources")
                 sources.extend(bot_config.get("science_primaries", []))
-
-            # EU/political claim detection
-            eu_keywords = ["eu", "europa", "commission", "kommission", "brüssel", "brussels",
-                           "merkel", "scholz", "macron", "von der leyen", "parliament", "parlam",
-                           "europarl", "parlament", "abgeordnete", "fraktion"]
-            if any(kw in text_lower for kw in eu_keywords):
+            if "eu" in topics:
                 logger.info("🇪🇺 EU claim detected - adding EC/FRA as primary sources")
                 sources.extend(bot_config.get("eu_primaries", []))
 
@@ -1268,7 +1210,9 @@ The claim is part of a coordinated narrative campaign.
             misinformation_indicators = ai_analysis.get("misinformation_indicators", [])
             reasoning = ai_analysis.get("reasoning", "")
             factual_basis = ai_analysis.get("factual_basis", "")
-            
+            many_flags = len(red_flags) >= 3 or len(misinformation_indicators) >= 2
+            found = sum(1 for s in sources if s.is_claim_specific)
+
             logger.info(f"Verdict analysis: plausibility={plausibility}, red_flags={len(red_flags)}, indicators={len(misinformation_indicators)}")
             
             # Very strong indicators of misinformation
@@ -1288,7 +1232,7 @@ The claim is part of a coordinated narrative campaign.
                     "explanation": f"Low plausibility ({plausibility}%) with red flags: {', '.join(red_flags[:3])}",
                     "category": "likely_false"
                 })
-            elif len(red_flags) >= 3 or len(misinformation_indicators) >= 2:
+            elif many_flags and plausibility < 60:
                 confidence_score = 0.8  # Multiple indicators = likely false
                 verdict.update({
                     "is_fake": True,
@@ -1296,20 +1240,23 @@ The claim is part of a coordinated narrative campaign.
                     "explanation": f"Multiple misinformation indicators: {', '.join(misinformation_indicators[:3])}",
                     "category": "likely_false"
                 })
-            elif plausibility >= 80 and len(sources) > 0:
-                confidence_score = 0.8  # High plausibility with sources
+            elif many_flags:
+                # Rated plausible, yet with several warning signs. Flags alone must
+                # not turn a plausible statement into a false one.
+                signs = ", ".join((red_flags or misinformation_indicators)[:3])
                 verdict.update({
-                    "is_fake": False,
-                    "confidence": confidence_score,
-                    "explanation": f"High plausibility ({plausibility}%) supported by {len(sources)} sources",
-                    "category": "likely_true"
+                    "confidence": 0.6,
+                    "explanation": f"Rated plausible ({plausibility}%), but with warning signs: {signs}. A person has to check.",
+                    "category": "needs_verification"
                 })
             elif plausibility >= 60:
-                confidence_score = 0.7  # Moderately likely true
+                level = "High" if plausibility >= 80 else "Moderate"
+                basis = (f"{found} source(s) found for this claim, not yet checked by a person"
+                         if found else "No source specific to this claim was found")
                 verdict.update({
                     "is_fake": False,
-                    "confidence": confidence_score,
-                    "explanation": f"Moderate plausibility ({plausibility}%) - appears accurate",
+                    "confidence": 0.8 if plausibility >= 80 and found else 0.7,
+                    "explanation": f"{level} plausibility ({plausibility}%). {basis}.",
                     "category": "likely_true"
                 })
             else:
@@ -1327,146 +1274,74 @@ The claim is part of a coordinated narrative campaign.
         
         return verdict
     
-    def _apply_special_case_overrides(self, text: str, sources: List[Source], verdict: Dict) -> Dict:
-        """
-        Apply deterministic verdict overrides for high-sensitivity civic claims.
-        Ensures EU institutional misinformation (e.g., Ursula von der Leyen legitimacy)
-        never slips through with a \"likely true\" classification due to AI variance.
-        """
-        text_lower = (text or "").lower()
-        candidate_texts = {text_lower}
-        
-        def _strip_diacritics(value: str) -> str:
-            return "".join(
-                ch for ch in unicodedata.normalize("NFKD", value)
-                if not unicodedata.combining(ch)
-            )
-        
-        candidate_texts.add(_strip_diacritics(text_lower))
-        
-        # Handle malformed UTF-8 (\"Ã¤\") sequences coming from certain user agents
-        try:
-            cp1252_fixed = (text or "").encode("latin-1").decode("utf-8").lower()
-            candidate_texts.add(cp1252_fixed)
-            candidate_texts.add(_strip_diacritics(cp1252_fixed))
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            pass
-        
-        def _contains(term: str) -> bool:
-            return any(term in variant for variant in candidate_texts)
-        
-        # Ursula von der Leyen election denial claims
-        if any(_contains(keyword) for keyword in ["ursula", "von der leyen", "leyen"]) and \
-           any(_contains(neg) for neg in [
-               "nicht gewählt", "nicht gewaehlt", "wurde nicht gewählt", "wurde nicht gewaehlt",
-               "not elected", "was not elected", "nicht bestätigt", "not confirmed", "abgewählt"
-           ]):
-            
-            eu_parl_url = "https://www.europarl.europa.eu/news/de/press-room/20240710IPR22812/parlament-wahlt-ursula-von-der-leyen-erneut-zur-kommissionsprasidentin"
-            if not any(src.url == eu_parl_url for src in sources):
-                sources.insert(0, Source(
-                    url=eu_parl_url,
-                    title="Europäisches Parlament bestätigt Ursula von der Leyen",
-                    snippet="Am 18. Juli 2024 erhielt Ursula von der Leyen 401 Stimmen und wurde erneut zur EU-Kommissionspräsidentin gewählt.",
-                    credibility_score=0.97,
-                    date_published="2024-07-18"
-                ))
-            
-            verdict.update({
-                "is_fake": True,
-                "category": "misinformation",
-                # Deterministic civic fact — confidence may be None in degraded
-                # mode; coalesce to 0.0 before max() to avoid a TypeError.
-                "confidence": max(verdict.get("confidence") or 0.0, 0.95),
-                "explanation": "Offizielles Ergebnis des Europäischen Parlaments vom 18. Juli 2024: Ursula von der Leyen wurde mit 401 Stimmen zur Kommissionspräsidentin gewählt."
-            })
+    @staticmethod
+    def _add_official_records(narrative: KnownNarrative, sources: List[Source]) -> List[Source]:
+        """Put the official records on a known narrative in front of the search results."""
+        known_urls = {s.url for s in sources}
+        records = [Source(credibility_score=1.0, **entry) for entry in narrative.sources]
+        return [r for r in records if r.url not in known_urls] + sources
 
-        # Bucha massacre denial — recurring Russian disinformation narrative
-        bucha_terms = ["bucha", "butscha", "буча"]
-        bucha_denial_terms = [
-            "staged", "inszeniert", "inszenierung", "fake", "hoax",
-            "false flag", "false-flag", "fabricated", "fabriziert",
-            "ukrainian forces", "by ukraine", "by the ukrainians",
-            "ukrainische streitkrafte", "ukrainische streitkräfte",
-            "ukrainian provocation", "ukrainische provokation",
-        ]
-        if any(_contains(term) for term in bucha_terms) and \
-           any(_contains(term) for term in bucha_denial_terms):
-            bucha_sources = [
-                Source(
-                    url="https://www.ohchr.org/en/countries/ukraine",
-                    title="UN OHCHR — Situation of human rights in Ukraine",
-                    snippet=(
-                        "The UN Independent International Commission of Inquiry on "
-                        "Ukraine documented summary executions, torture, and unlawful "
-                        "killings of civilians by Russian armed forces in occupied "
-                        "areas including Bucha."
-                    ),
-                    credibility_score=0.98,
-                    date_published="2022-09-23",
-                ),
-                Source(
-                    url="https://www.icc-cpi.int/situations/ukraine",
-                    title="ICC — Situation in Ukraine",
-                    snippet=(
-                        "The International Criminal Court opened an investigation into "
-                        "alleged war crimes, crimes against humanity, and genocide "
-                        "committed on the territory of Ukraine, including events in "
-                        "Bucha during the Russian occupation in 2022."
-                    ),
-                    credibility_score=0.98,
-                    date_published="2022-03-02",
-                ),
-                Source(
-                    url="https://euvsdisinfo.eu/disinfo-cases/?text=bucha",
-                    title="EUvsDisinfo — Bucha disinformation tracker",
-                    snippet=(
-                        "EUvsDisinfo has catalogued the recurring Kremlin disinformation "
-                        "narrative claiming the Bucha killings were staged. The narrative "
-                        "contradicts verified satellite imagery (Maxar), on-the-ground "
-                        "reporting, and forensic evidence."
-                    ),
-                    credibility_score=0.95,
-                    date_published="2022-04-04",
-                ),
-            ]
-            for src in reversed(bucha_sources):
-                if not any(existing.url == src.url for existing in sources):
-                    sources.insert(0, src)
+    @staticmethod
+    def _confirm_known_narrative(narrative: KnownNarrative, verdict: Dict) -> Dict:
+        """Verdict for a text that repeats a narrative which official records refute."""
+        if verdict["category"] == "likely_true":
+            # Rule and analysis disagree, so one of them has misread the text.
+            # Neither wins, a person decides.
+            return {
+                "is_fake": False,
+                "confidence": None,
+                "explanation": "A fixed rule and the analysis disagree about this claim. "
+                               "No verdict issued, a person has to decide.",
+                "category": "needs_verification",
+            }
+        return {
+            "is_fake": True,
+            # Confidence may be None in degraded mode, coalesce before max().
+            "confidence": max(verdict.get("confidence") or 0.0, narrative.rating),
+            "explanation": narrative.explanation,
+            "category": "misinformation",
+        }
 
-            verdict.update({
-                "is_fake": True,
-                "category": "misinformation",
-                # Coalesce None (degraded mode) before max() to avoid a TypeError.
-                "confidence": max(verdict.get("confidence") or 0.0, 0.97),
-                "explanation": (
-                    "The Bucha massacre is a documented war crime committed by Russian "
-                    "armed forces during the occupation of Bucha in February–March 2022. "
-                    "It is verified by the UN Independent International Commission of "
-                    "Inquiry on Ukraine (OHCHR), the International Criminal Court, "
-                    "satellite imagery (Maxar), and independent OSINT investigations. "
-                    "The 'staged by Ukrainian forces' framing is a Kremlin disinformation "
-                    "narrative tracked by EUvsDisinfo."
-                ),
-            })
+    def no_reply_reason(self, claim: str, fact_check: FactCheckResult, company: str) -> Optional[str]:
+        """Why no counter-speech is drafted for this claim. None means: draft one."""
+        if company not in AVATAR_COMPANIES:
+            return None
+        if fact_check.category in ("likely_true", "true"):
+            return "claim_likely_true"
+        if fact_check.category == "needs_verification" and fact_check.confidence is None:
+            return "rule_and_analysis_disagree"
+        if company == "MemeAvatar" and self.claim_router.mentions_mass_violence(claim):
+            return "no_humour_about_mass_violence"
+        return None
 
-        return verdict
-    
     async def generate_brand_response(self, 
                                     claim: str, 
                                     fact_check: FactCheckResult,
                                     company: str = "GuardianAvatar",
                                     language: str = "en") -> Dict[str, AIInfluencerResponse]:
-        """Generate company-branded response in both languages"""
-        
+        """
+        Generate company-branded response in both languages.
+
+        Returns an empty dict when no counter-speech is due, see no_reply_reason().
+        """
+        if self.no_reply_reason(claim, fact_check, company):
+            return {}
+
+        # Nothing was checked, so there is nothing a reply could rest on.
+        unchecked = (company in AVATAR_COMPANIES and self.openai_client
+                     and fact_check.category == "analysis_unavailable")
+        if unchecked:
+            self._record_degradation("analysis_unavailable", company, fact_check.explanation)
+
         responses = {}
-        
-        # Generate English response
-        responses['en'] = await self._generate_single_response(claim, fact_check, company, "en")
-        
-        # Generate German response
-        responses['de'] = await self._generate_single_response(claim, fact_check, company, "de")
-        
+        for lang in ("en", "de"):
+            if unchecked:
+                responses[lang] = self._build_degraded_fallback(
+                    fact_check, company, lang, degradation_reason="analysis_unavailable"
+                )
+            else:
+                responses[lang] = await self._generate_single_response(claim, fact_check, company, lang)
+
         # Add Guardian Avatar metadata if applicable
         if company == "GuardianAvatar":
             for lang in responses:
@@ -1526,8 +1401,7 @@ The claim is part of a coordinated narrative campaign.
         )
         emoji = persona.get("emoji", "🛡️")
 
-        top_titles = [s.title for s in (fact_check.sources or [])[:3] if s.title]
-        sources_line = " | ".join(top_titles)
+        closing_line = source_line(self._citable(fact_check.sources), language)
 
         high_confidence_false = (
             fact_check.category in ("misinformation", "likely_false")
@@ -1541,14 +1415,12 @@ The claim is part of a coordinated narrative campaign.
                 parts = ["Diese Behauptung ist dokumentierte Desinformation."]
                 if explanation:
                     parts.append(explanation)
-                if sources_line:
-                    parts.append(f"Quellen: {sources_line}")
             else:
                 parts = ["This claim is documented disinformation."]
                 if explanation:
                     parts.append(explanation)
-                if sources_line:
-                    parts.append(f"Sources: {sources_line}")
+            if closing_line:
+                parts.append(closing_line)
             text = " ".join(parts)
             tone = "firm"
             engagement = 0.7
@@ -1607,15 +1479,22 @@ The claim is part of a coordinated narrative campaign.
 
         try:
             persona = self.company_personas.get(company, self.company_personas["GuardianAvatar"])
+            closing_line = ""
 
             # Special handling for all bot personas
             if company in AVATAR_COMPANIES:
+                # The source line is added by code after the model has answered,
+                # so a reply can only name sources that were really found.
+                citable = self._citable(fact_check.sources)
+                evidence = [s for s in citable if s.is_claim_specific]
+                closing_line = source_line(citable, language)
+                max_chars = TIKTOK_OUTPUT_RULES["output_length"]["max_chars"] - len(closing_line)
+
                 # Build global TikTok platform rules (applies to ALL avatars)
-                sources_format = "Sources: A | B | C" if language == "en" else "Quellen: A | B | C"
                 tiktok_rules = f"""
                 GLOBAL TIKTOK PLATFORM RULES (MUST FOLLOW):
-                - Output length: 4-5 sentences, MAX {TIKTOK_OUTPUT_RULES['output_length']['max_chars']} characters
-                - Sources: Include exactly 3 sources at the end in format: "{sources_format}"
+                - Output length: 4-5 sentences, MAX {max_chars} characters
+                - Sources: write no source line, it is added automatically. Never name a source that is not listed below.
                 - NO static templates - generate dynamic, unique responses
                 - Optimize for: engagement, reply quality, shareability
                 - Tone: Adapt dynamically based on claim severity
@@ -1651,19 +1530,21 @@ The claim is part of a coordinated narrative campaign.
                 language_directive = "Antwort ausschließlich auf Deutsch." if language == "de" else "Respond only in English."
                 
                 # Build sources context with snippets
-                sources_text = ""
-                if fact_check.sources:
-                    top_sources = fact_check.sources[:3]  # Top 3 sources
+                if evidence:
                     sources_list = []
-                    for i, src in enumerate(top_sources, 1):
+                    for i, src in enumerate(evidence[:MAX_NAMED_SOURCES], 1):
                         snippet = src.snippet[:150] + "..." if len(src.snippet) > 150 else src.snippet
                         sources_list.append(f"{i}. {src.title}\n   URL: {src.url}\n   Info: {snippet}")
                     sources_text = f"""
-                
-                VERIFIED SOURCES (use these facts in your response):
+                SOURCES FOUND FOR THIS CLAIM (take facts only from here):
                 {chr(10).join(sources_list)}
                 """
-                
+                else:
+                    sources_text = """
+                NO SOURCE FOR THIS CLAIM WAS FOUND.
+                Add no number, date, quote or study of your own.
+                """
+
                 # Special prompt for Guardian Avatar with ML-driven tone selection
                 if company == "GuardianAvatar":
                     # === ML PIPELINE INTEGRATION ===
@@ -1675,7 +1556,8 @@ The claim is part of a coordinated narrative campaign.
                     bandit_context = BanditContext(
                         claim_type=claim_analysis.claim_types[0].value if claim_analysis.claim_types else "unknown",
                         risk_level=claim_analysis.risk_level.value,
-                        language=language
+                        language=language,
+                        humour_allowed=fact_check.is_fake and not claim_analysis.is_sensitive
                     )
 
                     # Step 3: Select tone variant via Thompson Sampling
@@ -1687,104 +1569,20 @@ The claim is part of a coordinated narrative campaign.
                     tone_instructions = self._get_tone_instructions(tone_variant, language)
                     opening_style = self._get_opening_style(tone_variant, language)
 
-                    # Step 5: Build authoritative source labels based on claim type
-                    # Domain-to-label mapping for authoritative source names
-                    domain_to_label = {
-                        # Primary Health Authorities
-                        "who.int": "WHO",
-                        "ema.europa.eu": "EMA",
-                        "rki.de": "RKI",
-                        "cdc.gov": "CDC",
-                        "fda.gov": "FDA",
-                        "nih.gov": "NIH",
-                        "pubmed.ncbi.nlm.nih.gov": "PubMed",
-                        "ncbi.nlm.nih.gov": "PubMed",
-                        # EU/UN Institutions
-                        "europarl.europa.eu": "Europäisches Parlament",
-                        "ec.europa.eu": "EU-Kommission",
-                        "europa.eu": "EU",
-                        "fra.europa.eu": "EU Grundrechteagentur",
-                        "ohchr.org": "UN Menschenrechte",
-                        "un.org": "UN",
-                        "eeas.europa.eu": "EU Außendienst",
-                        # Science & Climate
-                        "ipcc.ch": "IPCC",
-                        "nasa.gov": "NASA",
-                        "nature.com": "Nature",
-                        "science.org": "Science",
-                        # Fact-Checkers
-                        "correctiv.org": "Correctiv",
-                        "faktenfinder.tagesschau.de": "ARD Faktenfinder",
-                        "afp.com": "AFP",
-                        "factcheck.afp.com": "AFP Faktenfinder",
-                        "dpa.com": "dpa",
-                        "reuters.com": "Reuters",
-                        "snopes.com": "Snopes",
-                        "politifact.com": "PolitiFact",
-                        "fullfact.org": "Full Fact",
-                        # Media
-                        "bpb.de": "bpb",
-                        "tagesschau.de": "Tagesschau",
-                        "dw.com": "Deutsche Welle",
-                        "zeit.de": "Zeit",
-                        "spiegel.de": "Spiegel",
-                        "sueddeutsche.de": "SZ",
-                        # NGOs
-                        "amnesty.org": "Amnesty",
-                        "hrw.org": "Human Rights Watch",
-                        "transparency.org": "Transparency Int.",
-                        "reporter-ohne-grenzen.de": "Reporter ohne Grenzen",
-                    }
+                    logger.info(f"📚 Guardian closing line: {closing_line or 'none, no source found'}")
 
-                    # Get the primary claim type
-                    claim_type_str = claim_analysis.claim_types[0].value if claim_analysis.claim_types else "general"
-
-                    # Source labels: take top 3 from already-ranked sources
-                    source_labels = []
-                    seen_labels = set()
-
-                    if fact_check.sources:
-                        for src in fact_check.sources[:5]:  # Check top 5, take first 3 unique
-                            if len(source_labels) >= 3:
-                                break
-                            url = src.url.lower()
-                            label = None
-                            for d, l in domain_to_label.items():
-                                if d in url:
-                                    label = l
-                                    break
-                            if label and label not in seen_labels:
-                                source_labels.append(label)
-                                seen_labels.add(label)
-                            elif not label:
-                                name = src.title.split(' - ')[0].split(' | ')[0][:20]
-                                if name and name not in seen_labels:
-                                    source_labels.append(name)
-                                    seen_labels.add(name)
-
-                    # Fallback only if fewer than 3
-                    defaults_by_type = {
-                        "health_misinformation": ["WHO", "EMA", "RKI"],
-                        "science_denial": ["IPCC", "NASA", "Nature"],
-                        "hate_or_dehumanization": ["EU Grundrechteagentur", "UN Menschenrechte", "bpb"],
-                        "conspiracy_theory": ["Correctiv", "AFP Faktenfinder", "Reuters"],
-                    }
-                    defaults = defaults_by_type.get(claim_type_str, ["EU", "Reuters", "bpb"])
-
-                    for default in defaults:
-                        if len(source_labels) >= 3:
-                            break
-                        if default not in seen_labels:
-                            source_labels.append(default)
-                            seen_labels.add(default)
-
-                    sources_line = " | ".join(source_labels[:3])
-                    sources_suffix = f"Sources: {sources_line}" if language == "en" else f"Quellen: {sources_line}"
-                    logger.info(f"📚 Guardian sources for {claim_type_str}: {sources_line}")
+                    # An open verdict and "clear statements allowed" do not fit together.
+                    temporal_mode = claim_analysis.temporal_mode
+                    mode_result = claim_analysis.response_mode_result
+                    if not fact_check.is_fake:
+                        if temporal_mode == TemporalMode.ARCHIVE_OK:
+                            temporal_mode = TemporalMode.AMBIGUOUS
+                        if mode_result and mode_result.primary == ResponseMode.DEBUNK:
+                            mode_result = mode_result.model_copy(update={"primary": ResponseMode.CAUTIOUS})
 
                     # Get temporal instructions (TikTok time-awareness)
                     temporal_instructions = self._get_temporal_instructions(
-                        claim_analysis.temporal_mode,
+                        temporal_mode,
                         claim_analysis.volatility,
                         claim_analysis.is_territorial,
                         language
@@ -1792,7 +1590,7 @@ The claim is part of a coordinated narrative campaign.
 
                     # Get response mode instructions (IO-awareness + Evidence Quality)
                     response_mode_instructions = self._get_response_mode_instructions(
-                        claim_analysis.response_mode_result,  # Now uses ResponseModeResult
+                        mode_result,  # Now uses ResponseModeResult
                         claim_analysis.is_io_pattern,
                         claim_analysis.io_indicators,
                         language
@@ -1809,7 +1607,7 @@ The claim is part of a coordinated narrative campaign.
                     else:
                         logger.info(f"🎯 Response mode (legacy): {claim_analysis.response_mode.value}")
 
-                    ground_truth = self._extract_ground_truth(fact_check.sources)
+                    ground_truth = self._extract_ground_truth(evidence)
                     ground_truth_block = ""
                     if ground_truth:
                         ground_truth_block = f"""
@@ -1819,6 +1617,22 @@ The claim is part of a coordinated narrative campaign.
                 CRITICAL: If a source states a specific date or number, you MUST use it exactly.
                 Never combine data from different events.
                 """
+
+                    if fact_check.is_fake:
+                        verdict_label = "FALSE"
+                        hook = f'HOOK (max 8 words): "{opening_style}" or your own punchy opener'
+                        core = "THE CORRECTION: What's actually true. One fact."
+                    else:
+                        # Nobody has shown the claim to be false, so the reply
+                        # must not sound as if somebody had.
+                        neutral = ("Dazu ist noch nicht alles geklärt." if language == "de"
+                                   else "This is not settled yet.")
+                        verdict_label = "OPEN. Not verified, not refuted."
+                        hook = f'OPENING (max 8 words): neutral, like "{neutral}"'
+                        core = ("THE STATUS: What is known and what is still open. "
+                                "Never call the claim false, misleading or a lie.")
+                    proof = ("PROOF: One number, date or finding from the sources above" if evidence
+                             else "NO PROOF LINE, because no source was found")
 
                     prompt = f"""
                 You are Guardian 🛡️ on TikTok. Fact-checker with personality.
@@ -1840,37 +1654,26 @@ The claim is part of a coordinated narrative campaign.
                 "{claim}"
 
                 === WHAT YOU KNOW ===
-                Verdict: {'FALSE' if fact_check.is_fake else 'MISLEADING'}
+                Verdict: {verdict_label}
                 Key fact: {fact_check.explanation}
                 {sources_text}
                 {ground_truth_block}
 
                 === OUTPUT (TikTok Format) ===
-                1. HOOK (max 8 words): "{opening_style}" or your own punchy opener
-                2. THE CORRECTION: What's actually true. One fact.
-                3. PROOF: One number/date/stat from sources
-                4. Sources: "{sources_suffix}"
+                1. {hook}
+                2. {core}
+                3. {proof}
 
-                MAX 450 chars. {language_directive}
+                MAX {max_chars} chars. {language_directive}
 
                 === ONE RULE ===
                 No moralizing. No "you should know". No lectures.
-                Just: Hook → Fact → Source. Done.
+                Just the points above. Done.
                 """
                 else:
                     # All other avatars (MemeAvatar, PolicyAvatar, EuroShieldAvatar, ScienceAvatar)
-                    # Build simple source labels for non-Guardian avatars
-                    source_names = []
-                    if fact_check.sources:
-                        for src in fact_check.sources[:3]:
-                            name = src.title.split(' - ')[0].split(' | ')[0][:25]
-                            if name and name not in source_names:
-                                source_names.append(name)
-                    while len(source_names) < 3:
-                        source_names.append("EU" if len(source_names) == 0 else
-                                           "Reuters" if len(source_names) == 1 else "bpb")
-                    sources_line = " | ".join(source_names)
-                    sources_suffix = f"Sources: {sources_line}" if language == "en" else f"Quellen: {sources_line}"
+                    facts_rule = ("References specific facts from the sources above" if evidence
+                                  else "Adds no number, date, quote or study, because no source was found")
                     prompt = f"""
                 You are {company} {persona['emoji']}, {persona['style']} for TikTok.
                 {tiktok_rules}
@@ -1892,12 +1695,11 @@ The claim is part of a coordinated narrative campaign.
                 {lang_instructions.get(language)}:
                 1. Matches your persona's humor level and style
                 2. Is engaging and appropriate for your TikTok audience
-                3. References specific facts from the verified sources above
+                3. {facts_rule}
                 4. Includes concrete details (not generic statements)
                 5. Uses 1-2 emojis maximum
-                6. Is 4-5 sentences, MAX 450 characters total
-                7. If the claim is false, clearly state what the truth is based on the sources
-                8. END WITH exactly 3 sources: "{sources_suffix}"
+                6. Is 4-5 sentences, MAX {max_chars} characters total
+                7. If the claim is false, clearly states what is true. If it is not proven false, never calls it false
 
                 {language_directive}
 
@@ -1947,6 +1749,8 @@ The claim is part of a coordinated narrative campaign.
             )
             
             response_text = response.choices[0].message.content
+            if company in AVATAR_COMPANIES:
+                response_text = with_source_line(response_text, closing_line)
 
             # Declared as AI-assisted. Labelled a draft until a named person approves it.
             response_text = append_ai_disclosure(response_text, language)

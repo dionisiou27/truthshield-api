@@ -1,5 +1,42 @@
 # CHANGELOG
 
+## 2026-12-27
+
+### Verdicts and sources say only what was checked
+
+Fixed word rules marked true statements as misinformation, replies argued
+against claims that had been rated true, and source lines named institutions
+nobody had consulted.
+
+#### Fixed
+- **True statements marked as false** (`src/core/ai_engine.py`,
+  `src/core/text_detection.py`, new `src/core/known_narratives.py`). Two words
+  such as "real" and "fake" anywhere in a text counted as a contradiction and
+  forced the verdict. Word checks no longer touch the verdict. They are listed
+  in the new field `review_hints`. The fixed rules on von der Leyen and Bucha now
+  tell a text that repeats the narrative from one that reports or denies it.
+  When rule and analysis disagree, no verdict is issued and a person decides.
+- **Counter-speech against true claims**. No reply is drafted for a claim rated
+  likely true or when nothing was checked. `details.no_response_reason` says why.
+  For an open verdict the prompt says "open", no longer "misleading".
+- **Sources nobody consulted** (new `src/core/source_selection.py`,
+  `src/ml/guardian/response_generator.py`, `docs/index.html`). Missing sources
+  were filled up with names such as "EU | Reuters | bpb". The closing line is now
+  written by code from the pages that were found. Homepages of institutions are
+  offered as "Read more". Topics match whole words, so "geschimpft" no longer
+  brings up the WHO. Accusations against politicians are searched like any claim.
+- **Jokes about mass violence** (`src/ml/guardian/claim_router.py`,
+  `src/ml/learning/bandit.py`). Denial of established atrocities is a claim type
+  of its own with high risk and gets a firm tone only. High risk, mass violence
+  and open verdicts rule out the witty and spicy tones before sampling, so
+  learning cannot bring them back. The meme persona stays silent on such claims.
+
+#### Changed
+- `ClaimRouter.classify_claim()` returns the most serious type first. The order
+  was random before.
+- The International Criminal Court is on the source whitelist, because the Bucha
+  rule cites it.
+
 ## 2026-12-26
 
 ### Public repository aligned with the project's red lines
