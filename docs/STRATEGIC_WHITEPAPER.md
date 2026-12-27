@@ -231,10 +231,10 @@ The B2C community is deliberately **not** a revenue pillar: it is the flywheel a
 ## 11 · Roadmap 2026–2028 (TRL 4 → TRL 6)
 
 **2026 · Validation, institutional anchoring, mesh design.**
-Q3: DEMOCRACY-08 resubmission (23 Sept) · consortium finalised as node topology · pre-seed (€600k) · production hardening of the prototype (rate limiting, retry logic, circuit breakers, caching layer, Tier-A feed expansion).
+Q3: DEMOCRACY-08 resubmission (23 Sept) · consortium finalised as node topology.
 
 **Next, no fixed date · First live node.**
-MVP live on TikTok with the first node (DE) · 1,000 verified, reproducible interventions · semi-automated response queue with HITL approval workflow · engagement snapshots (1h/6h/24h) · education layer 1.0 · B2C community beta.
+Pre-seed (€600k) · production hardening of the prototype (rate limiting, retry logic, circuit breakers, caching layer, Tier-A feed expansion) · MVP live on TikTok with the first node (DE) · 1,000 verified, reproducible interventions · semi-automated response queue with HITL approval workflow · engagement snapshots (1h/6h/24h) · education layer 1.0 · B2C community beta.
 
 **2027 · Multi-node scaling and learning-loop activation.**
 H1: learning loop live (online bandit updates, drift detection, weekly red-team testing) · median response < 20 min end-to-end, every reply approved by a person, draft approval rate ≥ 95 % · **TRL 5** demonstrated in relevant environment · multilingual expansion · nodes two and three (PL, RO target) · Horizon project operational if funded · community 1,000+ active counter-speakers. H2: 2–3 institutional pilots · MRR ≥ €30k · DSA/AI-Act compliance pack verified · Trusted Flagger status · diaspora pilots (Russian-/Turkish-speaking populations in the EU) · first cross-node operational drill.

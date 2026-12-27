@@ -14,8 +14,9 @@
   and search services, and the code sets no EU region for them.
 - **Horizon Europe proposal** (section 1). Submitted on 23 September 2026, no
   longer "preparing".
-- **Roadmap** (section 11). The first live version on TikTok and everything that
-  depends on it no longer carry a date. They were planned for the end of 2026.
+- **Roadmap** (section 11). The pre-seed round, the hardening of the prototype,
+  the first live version on TikTok and everything that depends on it no longer
+  carry a date. They were planned for the second half of 2026.
 
 ### Verdicts and sources say only what was checked
 
