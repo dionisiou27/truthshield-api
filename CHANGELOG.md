@@ -25,11 +25,17 @@ nobody had consulted.
   written by code from the pages that were found. Homepages of institutions are
   offered as "Read more". Topics match whole words, so "geschimpft" no longer
   brings up the WHO. Accusations against politicians are searched like any claim.
+- **Unknown sites passed the authority threshold** (`src/core/source_adapter.py`).
+  A whitelisted name anywhere in the address was enough, so
+  "example.org/who.int/x" counted as the WHO and "microsoft.com" as "ft.com".
+  Sources are now classified by their domain. Everything below the threshold is
+  marked as background and cannot be named in a reply.
 - **Jokes about mass violence** (`src/ml/guardian/claim_router.py`,
   `src/ml/learning/bandit.py`). Denial of established atrocities is a claim type
-  of its own with high risk and gets a firm tone only. High risk, mass violence
-  and open verdicts rule out the witty and spicy tones before sampling, so
-  learning cannot bring them back. The meme persona stays silent on such claims.
+  of its own with high risk. High risk always gets a firm tone, as the whitepaper
+  says. A mention of mass violence or an open verdict rules out the witty and
+  spicy tones. Both rules apply before sampling, so learning cannot undo them.
+  The meme persona stays silent on such claims.
 
 #### Changed
 - `ClaimRouter.classify_claim()` returns the most serious type first. The order

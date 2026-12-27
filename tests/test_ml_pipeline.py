@@ -1517,6 +1517,31 @@ class TestOnlyRealSources:
         assert "Quellen: Correctiv" in replies["de"].response_text
         assert "WHO" not in replies["de"].response_text
 
+    @pytest.mark.parametrize("url", [
+        "https://example.org/who.int/vaccine",        # trusted name in the path
+        "https://example.org/x?ref=europa.eu",        # trusted name in the query
+        "https://who.int.example.org/x",              # trusted name as a subdomain
+        "https://www.microsoft.com/x",                # contains "ft.com"
+        "https://www.fun.org/x",                      # contains "un.org"
+    ])
+    def test_unknown_site_is_never_cited(self, make_engine, url):
+        from src.core.source_adapter import rank_and_convert
+        assert rank_and_convert([self._source(url)], ["x"]) == []
+
+        async def _ranking_skipped(*args, **kwargs):
+            return [self._source(url, title="Unknown site")]
+
+        engine = make_engine(plausibility=5)
+        engine._search_sources = _ranking_skipped
+        claim = "Eine falsche Aussage."
+        for reply in _reply(engine, claim, _check(engine, claim)).values():
+            assert "Unknown site" not in reply.response_text
+
+    @pytest.mark.parametrize("url", ["https://www.who.int/news/x", "https://faktenfinder.tagesschau.de/x"])
+    def test_trusted_domain_still_counts(self, url):
+        from src.core.source_adapter import rank_and_convert
+        assert len(rank_and_convert([self._source(url)], ["x"])) == 1
+
     def test_response_generator_does_not_pad(self, tmp_path):
         from src.ml.guardian.response_generator import GuardianResponseGenerator
         generator = GuardianResponseGenerator(
@@ -1582,9 +1607,10 @@ class TestNoJokesAboutMassViolence:
         assert ClaimType.ATROCITY_DENIAL not in analysis.claim_types
         assert analysis.is_sensitive
 
-    def test_high_risk_rules_out_jokes(self, spicy_bandit):
-        context = BanditContext(claim_type="delegitimization_frame", risk_level="high")
-        assert spicy_bandit.allowed_tones(context) == {ToneVariant.FIRM, ToneVariant.EMPATHIC}
+    @pytest.mark.parametrize("risk", ["high", "critical"])
+    def test_high_risk_is_firm_only(self, spicy_bandit, risk):
+        context = BanditContext(claim_type="delegitimization_frame", risk_level=risk)
+        assert spicy_bandit.allowed_tones(context) == {ToneVariant.FIRM}
 
     def test_harmless_claims_keep_all_tones(self, spicy_bandit):
         context = BanditContext(claim_type="conspiracy_theory", risk_level="medium")

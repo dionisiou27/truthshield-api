@@ -32,7 +32,7 @@ from src.core.personas import COMPANY_PERSONAS
 from src.core.source_selection import (
     MAX_NAMED_SOURCES, claim_topics, is_claim_specific, source_line, with_source_line,
 )
-from src.core.constraints import append_ai_disclosure
+from src.core.constraints import ImmutableConstraints, append_ai_disclosure
 from src.core.config import settings
 from src.core.llm_health import classify_llm_error
 from src.core.text_detection import (
@@ -156,7 +156,8 @@ class TruthShieldAI:
         - authority_score: fixed, from SOURCE_CLASS_WEIGHTS (never below Wikipedia
           for Wikipedia, never above PRIMARY_INSTITUTION for homepages).
         - credibility_score: aliased to authority_score (no blended value leaks out).
-        - usage_type: RETRIEVAL for Wikipedia/Wikidata (background only), else AUTHORITY.
+        - usage_type: RETRIEVAL (background only) for Wikipedia/Wikidata and for
+          everything below the authority threshold, else AUTHORITY.
         - is_claim_specific: True only when the URL has an article path (not a homepage).
         - Placeholder dates ("2024-01-01") on static profile sources become null.
         """
@@ -169,7 +170,8 @@ class TruthShieldAI:
             is_retrieval_only = any(
                 domain == d or domain.endswith("." + d) for d in RETRIEVAL_ONLY_SOURCES
             )
-            s.usage_type = "RETRIEVAL" if is_retrieval_only else "AUTHORITY"
+            below_threshold = authority < ImmutableConstraints.MIN_SOURCE_AUTHORITY
+            s.usage_type = "RETRIEVAL" if is_retrieval_only or below_threshold else "AUTHORITY"
 
             s.is_claim_specific = is_claim_specific(s.url)
 
@@ -181,7 +183,7 @@ class TruthShieldAI:
 
     @staticmethod
     def _citable(sources: Optional[List["Source"]]) -> List["Source"]:
-        """Sources a reply may name. Wikipedia and Wikidata are background only."""
+        """Sources a reply may name. Below the authority threshold is background only."""
         return [s for s in (sources or []) if s.usage_type != "RETRIEVAL"]
 
     def setup_openai(self):
