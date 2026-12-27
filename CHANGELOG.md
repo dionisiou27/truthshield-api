@@ -43,6 +43,54 @@ nobody had consulted.
 - The International Criminal Court is on the source whitelist, because the Bucha
   rule cites it.
 
+### Numbers say only what was measured, and a person sees what matters
+
+Several scores were made up or never read. Lies about elections could end up in
+the archive without anybody looking at them.
+
+#### Fixed
+- **Campaigns were not recognised** (`src/core/coordinated_behavior.py`). The API
+  accepts 16 signals, but the detector looked for other names, so only 2 had an
+  effect. A textbook campaign scored 0 of 10 and an alert was out of reach. All
+  signals count now.
+  One kind of sign alone, for example many likes, stays below the review limit.
+  The weights are unchanged. The new limits are assumptions, not measurements.
+- **Lies about elections were archived** (`src/core/kpi.py`,
+  `src/api/monitoring.py`). Harmful topics are reviewed from 10,000 expected
+  reach on, not only above 50,000. The same goes for items without a topic. A
+  client budget no longer archives a harmful topic, and the weights of elections,
+  health and safety cannot be set below the review limit. When a platform does
+  not tell the views, the followers are used instead of 0. A likely campaign is
+  seen while it is still small.
+- **Account names in evidence files** (`src/core/evidence.py`). Names in fields,
+  links and texts become keyed pseudonyms. New snapshots are deleted after 30 days
+  (`EVIDENCE_RETENTION_DAYS`), their hash stays in `manifest.jsonl`. Older files
+  are not touched. The folder is now ignored by git and Docker.
+- **Invented detection of AI content** (`src/core/detection.py`). Texts of more
+  than 60 words were called synthetic, images were never opened, and false claims
+  were marked synthetic too. `is_synthetic` is empty, because no detector is
+  built in.
+- **Likes overruled the expert** (`src/core/ml_learning.py`,
+  `src/api/ml_feedback.py`). An expert's verdict stays. Feedback for an unknown
+  interaction is answered with 404 instead of "success".
+- **Parallel requests could mix up their data** (`src/core/ai_engine.py`,
+  `src/core/detection.py`). Search details were kept on the shared engine. They
+  now travel with the result of the request.
+- **Popular posts were called misleading** (`/triage/item`). Reach and a partly
+  coordinated spread no longer change the suggested verdict.
+- **`.gitignore`**: the rule for `STRATEGY/` was saved in another encoding and
+  never worked.
+
+#### Changed
+- `astro_score`, `is_synthetic`, `engagement_score` and `confidence` are empty
+  (`null`) when nothing was measured. They were 0.0, false, 0.85 and 0.3.
+- `ai_response.tone_variant` tells which tone the bandit picked.
+- RKI, NASA and IPCC are on the source whitelist. The code already recommended
+  them, but they counted as unknown. Mimikama is linked at its current address.
+
+#### Removed
+- FactCheckEU as a suggested source. The linked site is empty.
+
 ## 2026-12-26
 
 ### Public repository aligned with the project's red lines
