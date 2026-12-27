@@ -134,7 +134,7 @@ SPICY = "spicy"         # "Wild claim. Reality check:"
 
 **Hard Tone Rules (`allowed_tones`, applied before sampling, not learnable):**
 - High risk, hate, threats, atrocity denial → FIRM only (clear boundary)
-- Mass violence mentioned or an open verdict → FIRM or EMPATHIC (no jokes)
+- Mass violence or deaths mentioned, or an open verdict → FIRM or EMPATHIC (no jokes)
 
 **Context-Based Soft Nudges (within the allowed tones):**
 - Health/science claims → EMPATHIC preference
@@ -182,6 +182,9 @@ final_score = (
 - A reply names only sources found for the claim (`source_selection.py`). Homepages of
   institutions appear as "Read more" / "Mehr dazu".
 - An empty value means "not measured". Never return 0, False or a fixed number instead.
+- The language of a text comes from `src/core/language.py`, nowhere else.
+- Threat and hate need people as the target (`harm_patterns.py`). A word alone is no threat.
+  The lists miss most hate, so never read "no match" as "harmless".
 
 ---
 

@@ -91,6 +91,39 @@ the archive without anybody looking at them.
 #### Removed
 - FactCheckEU as a suggested source. The linked site is empty.
 
+### German is read as German, and a word alone is no threat
+
+"Der Verein hat die Meisterschaft gewonnen" was a critical threat, because the
+article "die" was read as the English "die". The other way round, "Merkel
+entsorgen!" was harmless, because the German lists were never applied.
+
+#### Fixed
+- **Language** (`src/core/language.py`). Three places guessed the language with
+  three different rules. There is one function now.
+- **Threats and hate** (`src/ml/guardian/harm_patterns.py`). A word alone is not
+  enough any more, people have to be the target. "Alle Menschen sind frei und
+  gleich" was hate, "COVID vaccines kill children" was a threat. Political
+  demands and criticism of politicians are no hate either.
+- **Vaccine myths** are a health topic now. "Vaccines cause autism" matched
+  nothing, because the lists looked for the whole word "autis".
+- **No jokes when people die.** Guardian answers such claims in a firm or
+  empathic tone, also when the claim is wrong.
+
+#### Measured
+On 12,076 ordinary sentences from open sources (interface texts of Django,
+Wagtail and pretix, the UN Declaration of Human Rights):
+
+| | Before | Now |
+|---|---|---|
+| German read as English | 1,926 of 5,926 | 38 |
+| English read as German | 0 of 6,150 | 29 |
+| Taken for a threat | 278 | 0 |
+| Taken for hate | 17 | 0 |
+
+#### Known limits
+- Word lists do not recognise most hate. Of 30 new hateful sentences written for
+  this test, 23 went unnoticed (27 before). A model would have to judge this.
+
 ## 2026-12-26
 
 ### Public repository aligned with the project's red lines
