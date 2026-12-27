@@ -1634,3 +1634,96 @@ class TestNoJokesAboutMassViolence:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+# ============================================================================
+# P0.8 — Numbers say only what was measured, and a person sees what matters
+# ============================================================================
+
+@pytest.fixture
+def monitoring_api(tmp_path, monkeypatch):
+    """src.api.monitoring with fresh rules, and its files in a temporary folder."""
+    import importlib.util
+    import types
+    if importlib.util.find_spec("tweepy") is None:  # not installed in CI
+        monkeypatch.setitem(sys.modules, "tweepy", types.ModuleType("tweepy"))
+    from src.api import monitoring
+    from src.core.evidence import EvidenceArchiver
+    from src.core.kpi import KPIDecider
+    from src.core.qa import QASampler
+    from src.core.watchlist import WatchlistStore
+    decider = KPIDecider()
+    monkeypatch.setattr(monitoring, "kpi_decider", decider)
+    monkeypatch.setattr(monitoring, "qa_sampler", QASampler(decider))
+    monkeypatch.setattr(monitoring, "watchlists", WatchlistStore(str(tmp_path / "watchlists.json")))
+    monkeypatch.setattr(monitoring, "evidence_archiver", EvidenceArchiver(str(tmp_path / "evidence"), key="test"))
+    monkeypatch.setattr(monitoring.settings, "qa_sample_rate", 0.0)
+    return monitoring
+
+
+def _route(monitoring, **item):
+    import asyncio
+    return asyncio.run(monitoring.pipeline_route([monitoring.PipelineItem(**item)]))[0]
+
+
+class TestEvidenceKeepsNoNames:
+    """Snapshots hold pseudonyms and delete themselves."""
+
+    ITEM = {
+        "author_username": "MaxMuster",
+        "content_url": "https://twitter.com/MaxMuster/status/99?s=20",
+        "content_id": "99",
+        "content_text": "@MaxMuster sagt: tiktok.com/@maxmuster/video/1 und https://x.com/maxmuster "
+                        "und maxmuster@example.org. Folgt maxmuster auf https://mirror.example/maxmuster/1!",
+        "nested": [{"username": "@maxmuster"}],
+    }
+
+    @pytest.fixture
+    def archive(self, tmp_path):
+        from src.core.evidence import EvidenceArchiver
+        return lambda **kwargs: EvidenceArchiver(str(tmp_path), **{"key": "test", **kwargs})
+
+    def test_no_name_reaches_the_disk(self, archive, tmp_path):
+        import json
+        store = archive()
+        store.archive(self.ITEM, "SEMI_HITL", {"author_username": "maxmuster"})
+        written = "".join(p.read_text(encoding="utf-8") for p in tmp_path.iterdir())
+        assert "maxmuster" not in written.lower()
+        item = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))["item"]
+        assert item["content_id"] == "99"  # the post can still be found
+        assert item["author_username"] == store.pseudonym("@maxmuster")  # and the author recognised
+
+    @pytest.mark.parametrize("text", [
+        "Preis 5@10, netflix.com/title/1", "Vodafone 5G macht krank.", "https://example.org/artikel/1",
+    ])
+    def test_ordinary_text_stays(self, archive, text):
+        assert archive()._without_names(text) == text
+
+    @pytest.mark.parametrize("piece", ["a", "a.", "a-", "a+", "a@", "a@a.", "@a.", "x.com/", "https://"])
+    def test_a_long_text_does_not_block_the_server(self, archive, piece):
+        import time
+        started = time.perf_counter()
+        archive()._without_names(piece * 20_000)
+        assert time.perf_counter() - started < 1
+
+    def test_pseudonym_depends_on_a_secret(self, archive):
+        assert archive().pseudonym("maxmuster") != archive(key="other").pseudonym("maxmuster")
+
+    def test_without_a_key_there_is_no_public_default(self, archive, monkeypatch):
+        from src.core import evidence
+        monkeypatch.setattr(evidence.settings, "evidence_pseudonym_key", None)
+        assert archive(key=None).pseudonym("maxmuster") != archive(key=None).pseudonym("maxmuster")
+
+    def test_snapshots_expire_and_the_hash_stays(self, archive, tmp_path):
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        store = archive(retention_days=30)
+        kept = store.archive(self.ITEM, "SEMI_HITL")
+        old_format = tmp_path / "2025-11-01T10-00-00-000000_abcdefabcdef.json"
+        old_format.write_text("{}")
+        today = datetime.now(timezone.utc).date()
+        assert store.purge_expired(today + timedelta(days=30)) == 0
+        assert store.purge_expired(today + timedelta(days=31)) == 1
+        assert not Path(kept["path"]).exists()
+        assert old_format.exists()  # nobody has decided about files without a date
+        assert kept["sha256"] in (tmp_path / "manifest.jsonl").read_text()
