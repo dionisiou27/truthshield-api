@@ -34,7 +34,8 @@ async def test_api_availability():
     test_claim = "Ursula von der Leyen was not elected"
 
     try:
-        sources = await ai_engine._search_sources(test_claim, "GuardianAvatar")
+        trace = {}
+        sources = await ai_engine._search_sources(test_claim, "GuardianAvatar", trace)
 
         print(f"\n  Total sources returned: {len(sources)}")
 
@@ -68,9 +69,9 @@ async def test_api_availability():
                 print(f"        URL: {src.url}")
 
         # Check API usage metadata
-        if hasattr(ai_engine, 'last_api_usage'):
+        if "api_usage" in trace:
             print("\n  📡 API CALL DETAILS:")
-            usage = ai_engine.last_api_usage
+            usage = trace["api_usage"]
             for api_name, api_data in usage.items():
                 if isinstance(api_data, dict):
                     available = api_data.get('available', False)

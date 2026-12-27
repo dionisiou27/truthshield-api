@@ -46,6 +46,12 @@ from src.core.constraints import verify_source_weights_integrity
 
 verify_source_weights_integrity()
 
+# Evidence snapshots carry their last day in the name. Delete the expired ones
+# at start-up too, not only when a new one is written.
+from src.api.monitoring import evidence_archiver
+
+evidence_archiver.purge_expired()
+
 # Startup LLM-model validation: confirm the configured generation model is
 # actually available on the account. Does NOT abort startup (the API runs
 # degraded), but logs CRITICAL and surfaces `llm: misconfigured` on /health.

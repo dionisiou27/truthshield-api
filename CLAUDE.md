@@ -83,6 +83,8 @@ CLAIMBUSTER_API_KEY=   # ClaimBuster claim detection (free)
 CORE_API_KEY=          # CORE.ac.uk academic papers (free)
 TWITTER_API_KEY=       # Twitter/X API (for social monitoring)
 TWITTER_API_SECRET=    # Twitter/X API secret
+EVIDENCE_PSEUDONYM_KEY=   # Secret for author pseudonyms, keep it stable
+EVIDENCE_RETENTION_DAYS=  # Days until an evidence snapshot is deleted (default 30)
 ```
 
 ---
@@ -179,6 +181,24 @@ final_score = (
 - No counter-speech for a claim rated likely true, and none when nothing was checked.
 - A reply names only sources found for the claim (`source_selection.py`). Homepages of
   institutions appear as "Read more" / "Mehr dazu".
+- An empty value means "not measured". Never return 0, False or a fixed number instead.
+
+---
+
+## Routing, Campaign Score & Evidence
+- Routing (`kpi.py`): a harmful topic (weight >= 1.5) is reviewed from 10,000 expected reach
+  and alerts above 50,000. An unknown topic is reviewed from 10,000 too. Below that, and for
+  harmless topics, the item is archived. A client budget never archives a harmful topic.
+- The weight of elections, health and safety cannot go below 1.5, also not through the API.
+- Campaign score (`coordinated_behavior.py`): 0-10, or empty when no signal was measured.
+  A review (>= 5) needs two things the accounts have in common, an alert (>= 8) needs three:
+  content, time, accounts, target. Popularity is not a campaign. Weights and limits are
+  assumptions and not calibrated.
+- Reach or a campaign score never makes a claim "misleading".
+- Evidence (`evidence.py`): account names become keyed pseudonyms, snapshots are deleted after
+  `EVIDENCE_RETENTION_DAYS` (30), the hash stays in `manifest.jsonl`. Never commit the folder.
+- Learning (`ml_learning.py`): an expert's verdict is never overwritten by likes.
+- Data of one request belongs into its result, never on the shared engine.
 
 ---
 

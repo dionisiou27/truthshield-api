@@ -100,28 +100,30 @@ class PrioritizationResponse(BaseModel):
     thresholds: Dict[str, float]
 
 class AstroSignals(BaseModel):
-    # All signals optional; 0 default
-    follower_spike_24h: Optional[float] = 0.0
-    new_accounts_ratio: Optional[float] = 0.0
-    synchronized_posting_ratio: Optional[float] = 0.0
-    text_reuse_ratio: Optional[float] = 0.0
-    shared_fingerprint_ratio: Optional[float] = 0.0
-    account_age_days: Optional[float] = 365.0
-    identical_media_ratio: Optional[float] = 0.0
-    repeated_phrases_ratio: Optional[float] = 0.0
-    reply_stacking_ratio: Optional[float] = 0.0
-    comment_like_to_view_ratio: Optional[float] = 0.0
-    author_network_density: Optional[float] = 0.0
-    burst_posts_in_window: Optional[float] = 0.0
-    posting_window_minutes: Optional[float] = 10.0
-    stylometry_similarity: Optional[float] = 0.0
-    recurring_token_signature: Optional[float] = 0.0
-    unnatural_punctuation_ratio: Optional[float] = 0.0
+    # All signals optional. A signal nobody measured stays empty: 0 would claim
+    # that somebody looked and found nothing.
+    follower_spike_24h: Optional[float] = None
+    new_accounts_ratio: Optional[float] = None
+    synchronized_posting_ratio: Optional[float] = None
+    text_reuse_ratio: Optional[float] = None
+    shared_fingerprint_ratio: Optional[float] = None
+    account_age_days: Optional[float] = None
+    identical_media_ratio: Optional[float] = None
+    repeated_phrases_ratio: Optional[float] = None
+    reply_stacking_ratio: Optional[float] = None
+    comment_like_to_view_ratio: Optional[float] = None
+    author_network_density: Optional[float] = None
+    burst_posts_in_window: Optional[float] = None
+    posting_window_minutes: Optional[float] = None  # 10 when empty
+    stylometry_similarity: Optional[float] = None
+    recurring_token_signature: Optional[float] = None
+    unnatural_punctuation_ratio: Optional[float] = None
 
 class AstroScoreResponse(BaseModel):
-    score_0_10: float
+    score_0_10: Optional[float] = None  # empty = no signal was measured
     category_scores: Dict[str, float]
     notes: List[str]
+    signals_measured: int = 0
 
 class PipelineItem(BaseModel):
     platform: Optional[str] = None
@@ -129,7 +131,7 @@ class PipelineItem(BaseModel):
     content_text: Optional[str] = None
     content_url: Optional[str] = None
     author_username: Optional[str] = None
-    views: Optional[int] = 0
+    views: Optional[int] = None  # empty = unknown, then the followers are used
     growth_rate_24h: Optional[float] = 0.0
     author_followers: Optional[int] = 0
     follower_spike_24h: Optional[float] = 0.0
@@ -148,7 +150,7 @@ class PipelineItem(BaseModel):
 class RouteDecision(BaseModel):
     action: str  # ALERT_HITL | SEMI_HITL | ARCHIVE
     watchlist: bool
-    astro_score: float
+    astro_score: Optional[float] = None  # empty = no campaign signals were given
     virality_score: float
     reasons: List[str]
     evidence: Optional[Dict] = None
@@ -301,6 +303,7 @@ async def astro_score_batch(items: List[AstroSignals]):
                 score_0_10=res.score_0_10,
                 category_scores=res.category_scores,
                 notes=res.notes,
+                signals_measured=res.signals_measured,
             ))
         return results
     except Exception as e:
@@ -343,7 +346,11 @@ async def pipeline_config():
 
 @router.post("/pipeline/route", response_model=List[RouteDecision])
 async def pipeline_route(items: List[PipelineItem]):
-    """Route items through pre-filter → astro score → action decision."""
+    """Route items through pre-filter → astro score → action decision.
+
+    The rules are in src/core/kpi.py. SEMI_HITL and ALERT_HITL mean that a person
+    looks at the item, ARCHIVE means that nobody does.
+    """
     decisions: List[RouteDecision] = []
     for item in items:
         base = item.model_dump()
@@ -363,17 +370,21 @@ async def pipeline_route(items: List[PipelineItem]):
         vt = settings.virality_threshold * (wl.get("roi_threshold", 1.0) if wl else 1.0)
         passes_prefilter = watchlist or virality >= vt
 
-        astro_score = 0.0
-        reasons: List[str] = []
-        if passes_prefilter:
-            signals = item.astro_signals.model_dump() if item.astro_signals else {}
-            astro = astro_detector.score(signals)
-            astro_score = astro.score_0_10
-            reasons.extend(astro.notes)
+        # A campaign starts small, so its signals count before anything is viral.
+        astro = astro_detector.score(item.astro_signals.model_dump() if item.astro_signals else {})
+        astro_score = astro.score_0_10
+        reasons: List[str] = list(astro.notes)
+
+        # Not every platform tells the views. Unknown is not 0: the followers
+        # say how many people could have seen it.
+        reach = item.views
+        if reach is None:
+            reach = item.author_followers or 0
+            reasons.append("reach:estimated_from_followers" if reach else "reach:unknown")
 
         # KPI decision
         kpi = kpi_decider.decide(
-            views=float(base.get("views") or 0.0),
+            views=float(reach),
             growth_rate_24h=float(base.get("growth_rate_24h") or 0.0),
             harm_topic=item.harm_topic,
             harm_weight_override=item.harm_weight_override,
@@ -383,15 +394,16 @@ async def pipeline_route(items: List[PipelineItem]):
             client_max_cpr=item.client_max_cpr,
         )
 
-        # Map KPI actions to routing actions
-        if not passes_prefilter:
-            action = "ARCHIVE"
-        elif kpi.action == "HITL":
+        # Map KPI actions to routing actions. The pre-filter must not hide what
+        # the KPI rules want a person to see, so it is only noted.
+        if kpi.action == "HITL":
             action = "ALERT_HITL"
         elif kpi.action == "SEMI_HITL":
             action = "SEMI_HITL"
         else:
             action = "ARCHIVE"
+        if action != "ARCHIVE" and not passes_prefilter:
+            reasons.append("prefilter:overruled")
 
         evidence = None
         if action != "ARCHIVE":
@@ -404,7 +416,7 @@ async def pipeline_route(items: List[PipelineItem]):
             evidence = evidence_archiver.archive(base, action, provenance=provenance)
 
         # QA sampling for low-score but high-spread (even if ARCHIVE)
-        qa = qa_sampler.evaluate(base, astro_score)
+        qa = qa_sampler.evaluate({**base, "views": reach}, astro_score)
         qa_selected = False
         if action == "ARCHIVE" and qa.selected:
             qa_selected = True
@@ -447,7 +459,10 @@ class HarmWeightUpsert(BaseModel):
 
 @router.post("/kpi/harm/{topic}")
 async def kpi_set_harm_weight(topic: str, body: HarmWeightUpsert):
-    kpi_decider.set_harm_weight(topic, body.weight)
+    try:
+        kpi_decider.set_harm_weight(topic, body.weight)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     return {"topic": topic, "weight": body.weight}
 
 @router.get("/kpi/harm")
@@ -554,7 +569,7 @@ class TriageItemResponse(BaseModel):
     verdict: str  # "true" | "misleading" | "unsupported" | "manipulated"
     priority: str  # "high" | "medium" | "low"
     watchlist: bool
-    astro_score: float
+    astro_score: Optional[float] = None
     virality_score: float
     projected_reach_48h: float
     top_sources: List[Dict]  # top 5 sources (would come from fact-check)
@@ -587,7 +602,7 @@ async def triage_item(body: TriageItemRequest):
     prioritized = social_monitor.prioritize_batch([base])[0]
     
     # Compute astro score
-    astro_score = 0.0
+    astro_score = None
     if body.astro_signals:
         astro_result = astro_detector.score(body.astro_signals.model_dump())
         astro_score = astro_result.score_0_10
@@ -611,14 +626,11 @@ async def triage_item(body: TriageItemRequest):
     if "templates" in playbook:
         templates = list(playbook["templates"].values())[:3]
     
-    # Verdict suggestion (based on scores)
+    # Verdict suggestion. Nothing was fact-checked here, and neither reach nor a
+    # partly coordinated spread makes a statement misleading.
     verdict = "unsupported"
-    if astro_score >= 8.0:
+    if (astro_score or 0.0) >= settings.astro_alert_threshold:
         verdict = "manipulated"
-    elif astro_score >= 5.0:
-        verdict = "misleading"
-    elif virality > 7.0:
-        verdict = "misleading"
     
     return TriageItemResponse(
         content_id=body.content_id,
@@ -631,7 +643,8 @@ async def triage_item(body: TriageItemRequest):
         top_sources=[],  # Would come from fact-check API call in real implementation
         network_cluster=network_cluster,
         suggested_templates=templates,
-        escalate_flag=prioritized.priority == "high",
+        escalate_flag=(prioritized.priority == "high"
+                       or (astro_score or 0.0) >= settings.astro_semi_threshold),
     )
 
 @router.post("/triage/batch", response_model=List[TriageItemResponse])
@@ -706,7 +719,8 @@ async def monitor_client_campaigns(client_name: str, platforms: List[str], durat
             prioritized = social_monitor.prioritize_batch(content_batch)
             watchlist_items = [p for p in prioritized if p.watchlist]
 
-            # Build pipeline items with minimal features; astro signals left empty for now
+            # Build pipeline items with minimal features. Topic, views and campaign
+            # signals stay empty when the platform does not give them.
             pipeline_items = []
             for raw in content_batch:
                 pipeline_items.append(PipelineItem(
@@ -715,7 +729,7 @@ async def monitor_client_campaigns(client_name: str, platforms: List[str], durat
                     content_text=raw.get("content_text"),
                     content_url=raw.get("content_url"),
                     author_username=raw.get("author_username"),
-                    views=raw.get("views") or 0,
+                    views=raw.get("views"),
                     growth_rate_24h=raw.get("growth_rate_24h") or 0.0,
                     author_followers=(raw.get("engagement") or {}).get("author_followers", 0),
                     follower_spike_24h=raw.get("follower_spike_24h") or 0.0,

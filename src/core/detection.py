@@ -13,7 +13,9 @@ class DetectionResult(BaseModel):
     """Enhanced detection result with fact-checking"""
     # Original fields
     content_type: str
-    is_synthetic: bool
+    # Whether an AI made the content. No detector for that is built in, so this
+    # stays empty. Whether a claim is false is in fact_check.is_fake.
+    is_synthetic: Optional[bool] = None
     confidence: Optional[float] = None
     detection_method: str
     details: Dict
@@ -41,61 +43,26 @@ class TruthShieldDetector:
         logger.info("🛡️ TruthShield Detector initialized with AI engine")
     
     async def detect_text(self, text: str) -> DetectionResult:
-        """Basic text detection (legacy endpoint)"""
-        start_time = datetime.now()
-        
-        try:
-            # Basic analysis
-            word_count = len(text.split())
-            char_count = len(text)
-            confidence = min(0.8, max(0.2, word_count / 100))
-            
-            processing_time = (datetime.now() - start_time).total_seconds() * 1000
-            
-            return DetectionResult(
-                content_type="text",
-                is_synthetic=confidence > 0.6,
-                confidence=confidence,
-                detection_method="basic_analysis",
-                details={
-                    "word_count": word_count,
-                    "char_count": char_count,
-                    "language": "auto-detected"
-                },
-                timestamp=datetime.now().isoformat(),
-                request_id=str(uuid.uuid4()),
-                processing_time_ms=int(processing_time)
-            )
-            
-        except Exception as e:
-            logger.error(f"Text detection error: {e}")
-            raise
-    
+        """Legacy endpoint. Says that nothing was checked instead of guessing."""
+        return self._not_checked("text", {"word_count": len(text.split()), "char_count": len(text)})
+
     async def detect_image(self, image_path: str) -> DetectionResult:
-        """Basic image detection (legacy endpoint)"""
-        start_time = datetime.now()
-        
-        try:
-            processing_time = (datetime.now() - start_time).total_seconds() * 1000
-            
-            return DetectionResult(
-                content_type="image",
-                is_synthetic=False,
-                confidence=0.5,
-                detection_method="opencv_basic",
-                details={
-                    "file_path": image_path,
-                    "analysis": "basic_opencv"
-                },
-                timestamp=datetime.now().isoformat(),
-                request_id=str(uuid.uuid4()),
-                processing_time_ms=int(processing_time)
-            )
-            
-        except Exception as e:
-            logger.error(f"Image detection error: {e}")
-            raise
-    
+        """Legacy endpoint. The image is not opened, so there is no result."""
+        return self._not_checked("image", {"file_path": image_path})
+
+    @staticmethod
+    def _not_checked(content_type: str, details: Dict) -> DetectionResult:
+        return DetectionResult(
+            content_type=content_type,
+            is_synthetic=None,
+            confidence=None,
+            detection_method="none",
+            details={**details, "reason": "No detector for AI-generated content is built in."},
+            timestamp=datetime.now().isoformat(),
+            request_id=str(uuid.uuid4()),
+            processing_time_ms=0,
+        )
+
     async def fact_check_company_claim(self, request: CompanyFactCheckRequest) -> DetectionResult:
         """NEW: Complete fact-checking with AI response generation"""
         start_time = datetime.now()
@@ -175,14 +142,13 @@ class TruthShieldDetector:
                     if s not in picked:
                         picked.append(s)
 
-            # Optional: derive a lightweight astro score from available signals (if any)
-            # For now, we expose a zeroed placeholder unless upstream provides signals.
+            # A single claim comes without account or timing data, so the campaign
+            # score is empty here. It used to be 0.0, which read like an all-clear.
             astro = self.astro_detector.score({})
 
             # Create enhanced detection result
             result = DetectionResult(
                 content_type="text",
-                is_synthetic=fact_check_result.is_fake,
                 confidence=fact_check_result.confidence,
                 detection_method="ai_fact_checking",
                 details={
@@ -199,7 +165,7 @@ class TruthShieldDetector:
                     "background_institutions": [
                         s.model_dump() for s in (fact_check_result.sources or []) if not s.is_claim_specific
                     ],
-                    "mediawiki_sources": getattr(self.ai_engine, "last_mediawiki_results", []),
+                    "mediawiki_sources": fact_check_result.mediawiki_sources,
                     # Task 12: the flag is true ONLY when a real LLM generation happened.
                     "ai_response_generated": ai_response is not None and not getattr(ai_response, "degraded", False),
                     "degraded": bool(getattr(ai_response, "degraded", False)) if ai_response else False,
@@ -207,7 +173,7 @@ class TruthShieldDetector:
                     "ai_responses": ai_responses if ai_responses else None,  # Include both language responses
                     # Set when no counter-speech is due, e.g. because the claim is likely true.
                     "no_response_reason": no_response_reason,
-                    "api_usage": getattr(self.ai_engine, "last_api_usage", None),
+                    "api_usage": fact_check_result.api_usage,
                     "astroturfing_analysis": {
                         "astro_score": astro.score_0_10,
                         "category_scores": astro.category_scores,
@@ -237,8 +203,7 @@ class TruthShieldDetector:
             
             return DetectionResult(
                 content_type="text",
-                is_synthetic=False,
-                confidence=0.3,
+                confidence=None,  # the check failed, so there is no result
                 detection_method="ai_fact_checking_error",
                 details={
                     "error": str(e),
@@ -289,8 +254,7 @@ class TruthShieldDetector:
             
             return DetectionResult(
                 content_type="text",
-                is_synthetic=False,
-                confidence=0.3,
+                confidence=None,  # the check failed, so there is no result
                 detection_method="guardian_avatar_error",
                 details={
                     "error": str(e),
@@ -307,8 +271,8 @@ class TruthShieldDetector:
         return {
             "status": "active",
             "capabilities": {
-                "basic_text_detection": True,
-                "basic_image_detection": True,
+                "basic_text_detection": False,  # no detector for AI-made content
+                "basic_image_detection": False,
                 "ai_fact_checking": self.ai_engine.openai_client is not None,
                 "company_responses": True,
                 "source_verification": True,

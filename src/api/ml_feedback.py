@@ -55,6 +55,10 @@ class PatternMatchResponse(BaseModel):
     confidence_boost: float
 
 
+def _unknown_interaction(interaction_id: str) -> HTTPException:
+    return HTTPException(status_code=404, detail=f"Unknown interaction_id: {interaction_id}")
+
+
 @router.post("/engagement", response_model=EngagementResponse)
 async def update_engagement_metrics(update: EngagementUpdate):
     """
@@ -68,27 +72,24 @@ async def update_engagement_metrics(update: EngagementUpdate):
     - POSITIVE: High engagement (score > 0.7)
     - NEGATIVE: Low engagement with some activity (score < 0.2)
     - NEUTRAL: Moderate engagement or no activity
+
+    Once an expert has confirmed or corrected the fact-check, that stays the
+    learning signal. An unknown interaction_id is answered with 404.
     """
     try:
-        await ml_system.update_with_engagement(
+        learning_signal = await ml_system.update_with_engagement(
             interaction_id=update.interaction_id,
             likes=update.likes,
             replies=update.replies,
             shares=update.shares,
             top_comment=update.top_comment
         )
+        if learning_signal is None:
+            raise _unknown_interaction(update.interaction_id)
 
         # Calculate engagement score for response
         engagement_score = (update.likes * 1.0 + update.replies * 2.0 +
                           update.shares * 3.0 + (10.0 if update.top_comment else 0)) / 16.0
-
-        # Determine learning signal
-        if engagement_score > 0.7:
-            learning_signal = "positive"
-        elif engagement_score < 0.2 and (update.likes + update.replies + update.shares) > 0:
-            learning_signal = "negative"
-        else:
-            learning_signal = "neutral"
 
         logger.info(f"📊 Updated engagement for {update.interaction_id}: score={engagement_score:.2f}")
 
@@ -99,6 +100,8 @@ async def update_engagement_metrics(update: EngagementUpdate):
             learning_signal=learning_signal
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to update engagement: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to update engagement: {str(e)}")
@@ -113,16 +116,17 @@ async def submit_expert_feedback(feedback: ExpertFeedback):
     - is_correct=True: Expert confirms the verdict was accurate
     - is_correct=False: Expert provides correction (higher priority learning signal)
 
-    Expert feedback is weighted more heavily than engagement metrics.
+    Expert feedback beats engagement metrics, before and after it is given. An
+    unknown interaction_id is answered with 404.
     """
     try:
-        ml_system.logger.add_expert_feedback(
+        signal = ml_system.logger.add_expert_feedback(
             interaction_id=feedback.interaction_id,
             is_correct=feedback.is_correct,
             correction=feedback.correction
         )
-
-        signal = "expert_verified" if feedback.is_correct else "expert_corrected"
+        if signal is None:
+            raise _unknown_interaction(feedback.interaction_id)
 
         logger.info(f"👨‍🔬 Expert feedback for {feedback.interaction_id}: {signal}")
 
@@ -132,6 +136,8 @@ async def submit_expert_feedback(feedback: ExpertFeedback):
             learning_signal=signal
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to record expert feedback: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to record feedback: {str(e)}")

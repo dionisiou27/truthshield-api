@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings
 from typing import List, Optional
 
@@ -72,6 +73,11 @@ class Settings(BaseSettings):
     qa_sample_rate: float = 0.1  # 10% of eligible items
     qa_low_score_threshold: float = 5.0
     qa_high_spread_projected_reach: int = 20000
+
+    # Evidence snapshots (src/core/evidence.py). They hold post texts and ids, so
+    # they are personal data and must not be kept longer than needed.
+    evidence_retention_days: int = Field(default=30, ge=1)
+    evidence_pseudonym_key: Optional[str] = None  # secret, keep it stable
 
     # Publish queue for approved replies. Even when enabled, nothing is queued
     # without a named human reviewer.

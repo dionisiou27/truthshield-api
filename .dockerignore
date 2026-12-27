@@ -6,3 +6,4 @@ __pycache__/
 .github/
 *.md
 .DS_Store
+demo_data/evidence/

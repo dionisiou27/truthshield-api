@@ -1454,8 +1454,8 @@ class TestReplyOnlyWhenDue:
     def test_open_verdict_is_called_open(self, make_engine):
         engine = make_engine(plausibility=50)
         for _ in range(20):  # the tone is drawn at random
-            _reply(engine, self.CLAIM, _check(engine, self.CLAIM))
-            assert engine.last_tone_variant in (ToneVariant.FIRM, ToneVariant.EMPATHIC)
+            for reply in _reply(engine, self.CLAIM, _check(engine, self.CLAIM)).values():
+                assert reply.tone_variant in ("firm", "empathic")
         for prompt in engine.prompts["reply"]:
             assert "Verdict: OPEN" in prompt
             assert "MISLEADING" not in prompt
@@ -1599,8 +1599,8 @@ class TestNoJokesAboutMassViolence:
         engine.bandit = spicy_bandit
         claim = "In Butscha ist niemand gestorben."
         for _ in range(20):
-            _reply(engine, claim, _check(engine, claim))
-            assert engine.last_tone_variant in (ToneVariant.FIRM, ToneVariant.EMPATHIC)
+            for reply in _reply(engine, claim, _check(engine, claim)).values():
+                assert reply.tone_variant in ("firm", "empathic")
 
     def test_disputed_case_gets_no_denial_label(self):
         analysis = ClaimRouter().analyze_claim("The massacre in the village never happened.")
@@ -1634,3 +1634,393 @@ class TestNoJokesAboutMassViolence:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+# ============================================================================
+# P0.8 — Numbers say only what was measured, and a person sees what matters
+# ============================================================================
+
+@pytest.fixture
+def monitoring_api(tmp_path, monkeypatch):
+    """src.api.monitoring with fresh rules, and its files in a temporary folder."""
+    import importlib.util
+    import types
+    if importlib.util.find_spec("tweepy") is None:  # not installed in CI
+        monkeypatch.setitem(sys.modules, "tweepy", types.ModuleType("tweepy"))
+    from src.api import monitoring
+    from src.core.evidence import EvidenceArchiver
+    from src.core.kpi import KPIDecider
+    from src.core.qa import QASampler
+    from src.core.watchlist import WatchlistStore
+    decider = KPIDecider()
+    monkeypatch.setattr(monitoring, "kpi_decider", decider)
+    monkeypatch.setattr(monitoring, "qa_sampler", QASampler(decider))
+    monkeypatch.setattr(monitoring, "watchlists", WatchlistStore(str(tmp_path / "watchlists.json")))
+    monkeypatch.setattr(monitoring, "evidence_archiver", EvidenceArchiver(str(tmp_path / "evidence"), key="test"))
+    monkeypatch.setattr(monitoring.settings, "qa_sample_rate", 0.0)
+    return monitoring
+
+
+def _route(monitoring, **item):
+    import asyncio
+    return asyncio.run(monitoring.pipeline_route([monitoring.PipelineItem(**item)]))[0]
+
+
+CAMPAIGN = dict(text_reuse_ratio=0.95, new_accounts_ratio=0.9, burst_posts_in_window=30, posting_window_minutes=10)
+
+
+class TestCampaignDetector:
+    """The detector hears every signal, and popularity is not a campaign."""
+
+    @staticmethod
+    def _score(**signals):
+        from src.core.coordinated_behavior import CoordinatedBehaviorDetector
+        return CoordinatedBehaviorDetector().score(signals)
+
+    def test_every_signal_of_the_api_counts(self, monitoring_api):
+        """The API once accepted 16 signals and the detector read 2 of them."""
+        for name in monitoring_api.AstroSignals.model_fields:
+            if name == "posting_window_minutes":  # only qualifies the burst
+                tight = self._score(burst_posts_in_window=10, posting_window_minutes=10).score_0_10
+                assert tight > self._score(burst_posts_in_window=10, posting_window_minutes=600).score_0_10
+                continue
+            value = 1.0 if name == "account_age_days" else 100.0
+            assert self._score(**{name: value}).score_0_10 > 0, f"{name} has no effect"
+
+    @pytest.mark.parametrize("signals,at_least", [
+        (CAMPAIGN, 8.0),                                                      # synchronized text reuse
+        (dict(identical_media_ratio=0.95, author_network_density=0.8), 5.0),  # media hash replay
+        (dict(reply_stacking_ratio=0.9, author_network_density=0.8), 5.0),    # reply stacking
+    ])
+    def test_red_team_scenarios_reach_a_person(self, signals, at_least):
+        assert self._score(**signals).score_0_10 >= at_least
+
+    @pytest.mark.parametrize("signals", [
+        dict(comment_like_over_median_multiplier=50),
+        dict(follower_spike_24h=20, like_view_sigma=9, emotional_extrema_sigma=9,
+             comment_like_over_median_multiplier=50),  # one person goes viral
+        dict(text_reuse_ratio=1, repeated_phrases_ratio=1),  # a chain letter
+        dict(synchronized_posting_ratio=1, burst_posts_in_window=5000),  # kick-off
+    ])
+    def test_one_kind_of_sign_is_not_a_campaign(self, signals):
+        assert self._score(**signals).score_0_10 < 5.0
+
+    def test_breaking_news_is_no_alert(self):
+        """Everybody shares the same clip at once. Worth a look, not an alarm."""
+        news = dict(identical_media_ratio=1, synchronized_posting_ratio=1, overlapping_hashtags_ratio=1)
+        assert 5.0 <= self._score(**news).score_0_10 < 8.0
+        assert self._score(**news, new_accounts_ratio=0.9).score_0_10 >= 8.0
+
+    @pytest.mark.parametrize("signals", [{}, {"text_reuse_ratio": None}, {"text_reuse_ratio": float("nan")}])
+    def test_nothing_measured_is_not_zero(self, signals):
+        result = self._score(**signals)
+        assert (result.score_0_10, result.category_scores, result.signals_measured) == (None, {}, 0)
+
+    def test_measured_zero_is_zero(self):
+        result = self._score(text_reuse_ratio=0.0)
+        assert (result.score_0_10, result.signals_measured) == (0.0, 1)
+
+    def test_account_created_today_is_new(self):
+        assert self._score(account_age_days=0).score_0_10 > 0
+        assert self._score(account_age_days=365).score_0_10 == 0
+
+    def test_fact_check_does_not_claim_a_campaign_score(self, make_engine):
+        import asyncio
+        from src.core.detection import TruthShieldDetector, CompanyFactCheckRequest
+        detector = TruthShieldDetector()
+        detector.ai_engine = make_engine(plausibility=5)
+        result = asyncio.run(detector.fact_check_company_claim(CompanyFactCheckRequest(text="Eine Aussage.")))
+        assert result.details["astroturfing_analysis"]["astro_score"] is None
+
+
+class TestRouting:
+    """What can hurt people is seen by a person."""
+
+    @pytest.mark.parametrize("views,topic,action", [
+        (51_000, "elections", "ALERT_HITL"),
+        (49_000, "elections", "SEMI_HITL"),
+        (10_000, "Elections ", "SEMI_HITL"),
+        (9_999, "elections", "ARCHIVE"),
+        (12_000, "health", "SEMI_HITL"),
+        (1_000_000, None, "SEMI_HITL"),
+        (12_000, "wahlen", "SEMI_HITL"),  # a label nobody has weighted
+        (1_000_000, "meme", "ARCHIVE"),
+        (1_000_000, "reputation", "ARCHIVE"),
+    ])
+    def test_reach_and_topic(self, monitoring_api, views, topic, action):
+        assert _route(monitoring_api, views=views, harm_topic=topic).action == action
+
+    def test_a_budget_never_archives_a_harmful_topic(self, monitoring_api):
+        cost = dict(avg_analyst_seconds=90, salary_rate_per_hour=40, client_max_cpr=1e-9)
+        assert _route(monitoring_api, views=60_000, harm_topic="elections", **cost).action == "ALERT_HITL"
+        assert _route(monitoring_api, views=60_000, astro_signals=CAMPAIGN, **cost).action == "ALERT_HITL"
+        assert _route(monitoring_api, views=60_000, **cost).action == "ARCHIVE"
+
+    @pytest.mark.parametrize("weight", [0, 1.49, float("nan")])
+    def test_protected_topics_cannot_be_switched_off(self, monitoring_api, weight):
+        import asyncio
+        body = monitoring_api.HarmWeightUpsert(weight=weight)
+        with pytest.raises(monitoring_api.HTTPException) as refused:
+            asyncio.run(monitoring_api.kpi_set_harm_weight("Elections", body))
+        assert refused.value.status_code == 422
+        item = dict(views=60_000, harm_topic="elections", harm_weight_override=weight)
+        assert _route(monitoring_api, **item).action == "ALERT_HITL"
+
+    def test_other_weights_can_change(self, monitoring_api):
+        import asyncio
+        asyncio.run(monitoring_api.kpi_set_harm_weight("elections", monitoring_api.HarmWeightUpsert(weight=5)))
+        asyncio.run(monitoring_api.kpi_set_harm_weight("economy", monitoring_api.HarmWeightUpsert(weight=0.2)))
+        assert monitoring_api.kpi_decider.get_harm_weight("elections") == 5
+        assert monitoring_api.kpi_decider.get_harm_weight("economy") == 0.2
+
+    def test_a_campaign_is_seen_before_it_is_big(self, monitoring_api):
+        assert _route(monitoring_api, views=40, harm_topic="meme", astro_signals=CAMPAIGN).action == "ALERT_HITL"
+
+    def test_unknown_reach_is_said_and_not_zero(self, monitoring_api):
+        known = _route(monitoring_api, author_followers=200_000)
+        assert known.action == "SEMI_HITL"
+        assert "reach:estimated_from_followers" in known.reasons
+        assert "reach:unknown" in _route(monitoring_api).reasons
+        assert _route(monitoring_api, views=0, author_followers=200_000).action == "ARCHIVE"
+
+    def test_the_automatic_monitor_reaches_a_person(self, monitoring_api, monkeypatch):
+        """Posts from X come without topic, views and campaign signals."""
+        import asyncio
+        import json
+
+        async def _one_post(*args, **kwargs):
+            return [{
+                "platform": "twitter", "content_id": "99", "author_username": "maxmuster",
+                "content_text": "Vodafone Manipulation: Die Bundestagswahl wurde gefälscht!",
+                "content_url": "https://twitter.com/maxmuster/status/99",
+                "engagement": {"likes": 3, "retweets": 1, "author_followers": 200_000},
+            }]
+
+        monkeypatch.setattr(monitoring_api.social_monitor, "scan_for_threats", _one_post)
+        asyncio.run(monitoring_api.monitor_client_campaigns("vodafone", ["twitter"], 1))
+        snapshot, = monitoring_api.evidence_archiver.base_dir.glob("*.json")
+        assert json.loads(snapshot.read_text(encoding="utf-8"))["decision"] == "SEMI_HITL"
+
+    def test_popular_does_not_mean_misleading(self, monitoring_api):
+        import asyncio
+        item = monitoring_api.TriageItemRequest(
+            content_id="1", content_text="Berlin ist die Hauptstadt von Deutschland.",
+            views=80_000, growth_rate_24h=1.5, author_followers=50_000)
+        out = asyncio.run(monitoring_api.triage_item(item))
+        assert (out.verdict, out.astro_score) == ("unsupported", None)
+
+
+class TestEvidenceKeepsNoNames:
+    """Snapshots hold pseudonyms and delete themselves."""
+
+    ITEM = {
+        "author_username": "MaxMuster",
+        "content_url": "https://twitter.com/MaxMuster/status/99?s=20",
+        "content_id": "99",
+        "content_text": "@MaxMuster sagt: tiktok.com/@maxmuster/video/1 und https://x.com/maxmuster "
+                        "und maxmuster@example.org. Folgt maxmuster auf https://mirror.example/maxmuster/1!",
+        "nested": [{"username": "@maxmuster"}],
+    }
+
+    @pytest.fixture
+    def archive(self, tmp_path):
+        from src.core.evidence import EvidenceArchiver
+        return lambda **kwargs: EvidenceArchiver(str(tmp_path), **{"key": "test", **kwargs})
+
+    def test_no_name_reaches_the_disk(self, archive, tmp_path):
+        import json
+        store = archive()
+        store.archive(self.ITEM, "SEMI_HITL", {"author_username": "maxmuster"})
+        written = "".join(p.read_text(encoding="utf-8") for p in tmp_path.iterdir())
+        assert "maxmuster" not in written.lower()
+        item = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))["item"]
+        assert item["content_id"] == "99"  # the post can still be found
+        assert item["author_username"] == store.pseudonym("@maxmuster")  # and the author recognised
+
+    @pytest.mark.parametrize("text", [
+        "Preis 5@10, netflix.com/title/1", "Vodafone 5G macht krank.", "https://example.org/artikel/1",
+    ])
+    def test_ordinary_text_stays(self, archive, text):
+        assert archive()._without_names(text) == text
+
+    @pytest.mark.parametrize("piece", ["a", "a.", "a-", "a+", "a@", "a@a.", "@a.", "x.com/", "https://"])
+    def test_a_long_text_does_not_block_the_server(self, archive, piece):
+        import time
+        started = time.perf_counter()
+        archive()._without_names(piece * 20_000)
+        assert time.perf_counter() - started < 1
+
+    def test_pseudonym_depends_on_a_secret(self, archive):
+        assert archive().pseudonym("maxmuster") != archive(key="other").pseudonym("maxmuster")
+
+    def test_without_a_key_there_is_no_public_default(self, archive, monkeypatch):
+        from src.core import evidence
+        monkeypatch.setattr(evidence.settings, "evidence_pseudonym_key", None)
+        assert archive(key=None).pseudonym("maxmuster") != archive(key=None).pseudonym("maxmuster")
+
+    def test_snapshots_expire_and_the_hash_stays(self, archive, tmp_path):
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        store = archive(retention_days=30)
+        kept = store.archive(self.ITEM, "SEMI_HITL")
+        old_format = tmp_path / "2025-11-01T10-00-00-000000_abcdefabcdef.json"
+        old_format.write_text("{}")
+        today = datetime.now(timezone.utc).date()
+        assert store.purge_expired(today + timedelta(days=30)) == 0
+        assert store.purge_expired(today + timedelta(days=31)) == 1
+        assert not Path(kept["path"]).exists()
+        assert old_format.exists()  # nobody has decided about files without a date
+        assert kept["sha256"] in (tmp_path / "manifest.jsonl").read_text()
+
+
+class TestNoInventedDetection:
+    """No detector for AI-made content is built in, so nothing claims a result."""
+
+    @pytest.fixture
+    def detector(self, make_engine):
+        from src.core.detection import TruthShieldDetector
+        detector = TruthShieldDetector()
+        detector.ai_engine = make_engine(plausibility=5)
+        return detector
+
+    def test_a_long_text_is_not_synthetic(self, detector):
+        import asyncio
+        result = asyncio.run(detector.detect_text("Gestern war ich mit meinem Bruder beim Fußball. " * 40))
+        assert (result.is_synthetic, result.confidence) == (None, None)
+        assert result.details["reason"]
+
+    def test_an_image_nobody_opened_has_no_result(self, detector):
+        import asyncio
+        result = asyncio.run(detector.detect_image("/does/not/exist.jpg"))
+        assert (result.is_synthetic, result.confidence) == (None, None)
+
+    def test_a_false_claim_is_not_synthetic(self, detector):
+        import asyncio
+        from src.core.detection import CompanyFactCheckRequest
+        result = asyncio.run(detector.fact_check_company_claim(CompanyFactCheckRequest(text="Die Erde ist flach.")))
+        assert result.fact_check.is_fake is True
+        assert result.is_synthetic is None
+
+    def test_a_failed_check_has_no_confidence(self, detector):
+        import asyncio
+        from src.core.detection import CompanyFactCheckRequest
+        detector.ai_engine.no_reply_reason = None  # not callable: breaks the flow
+        result = asyncio.run(detector.fact_check_company_claim(CompanyFactCheckRequest(text="Eine Aussage.")))
+        assert result.details["fallback_mode"] is True
+        assert (result.is_synthetic, result.confidence) == (None, None)
+
+
+class TestExpertBeatsLikes:
+    """A person who looked at the content decides, not the crowd."""
+
+    @pytest.fixture
+    def feedback(self, tmp_path, monkeypatch):
+        import asyncio
+        monkeypatch.chdir(tmp_path)  # the module opens its database on import
+        from src.api import ml_feedback
+        from src.core.ml_learning import TruthShieldMLSystem
+        system = TruthShieldMLSystem(str(tmp_path / "ml.db"))
+        monkeypatch.setattr(ml_feedback, "ml_system", system)
+        known_id = asyncio.run(system.record_fact_check(
+            "Eine Aussage", "de", "GuardianAvatar", "tiktok", True, 0.9, 0.0, [], "Antwort"))
+        monkeypatch.setattr(ml_feedback, "known_id", known_id, raising=False)
+        return ml_feedback
+
+    @staticmethod
+    def _likes(api, interaction_id, likes):
+        import asyncio
+        return asyncio.run(api.update_engagement_metrics(
+            api.EngagementUpdate(interaction_id=interaction_id, likes=likes)))
+
+    @staticmethod
+    def _expert(api, interaction_id, is_correct):
+        import asyncio
+        return asyncio.run(api.submit_expert_feedback(
+            api.ExpertFeedback(interaction_id=interaction_id, is_correct=is_correct)))
+
+    @pytest.mark.parametrize("is_correct,signal", [(False, "expert_corrected"), (True, "expert_verified")])
+    @pytest.mark.parametrize("likes", [1, 5000])
+    def test_likes_never_overwrite_the_expert(self, feedback, is_correct, signal, likes):
+        self._expert(feedback, feedback.known_id, is_correct)
+        assert self._likes(feedback, feedback.known_id, likes).learning_signal == signal
+        assert feedback.ml_system.logger.get_training_data()[0]["learning_signal"] == signal
+        assert feedback.ml_system.logger.get_training_data()[0]["likes"] == likes
+
+    def test_the_expert_overwrites_likes(self, feedback):
+        assert self._likes(feedback, feedback.known_id, 5000).learning_signal == "positive"
+        self._expert(feedback, feedback.known_id, False)
+        assert feedback.ml_system.logger.get_training_data()[0]["learning_signal"] == "expert_corrected"
+
+    def test_unknown_interaction_is_refused(self, feedback):
+        for call in (lambda: self._likes(feedback, "nope", 3), lambda: self._expert(feedback, "nope", True)):
+            with pytest.raises(feedback.HTTPException) as refused:
+                call()
+            assert refused.value.status_code == 404
+
+
+class TestEachRequestKeepsItsOwnData:
+    """One engine serves many requests at the same time."""
+
+    def test_parallel_checks_do_not_mix(self, make_engine, monkeypatch):
+        import asyncio
+        import src.services.wiki_api as wiki_api
+        from src.core.detection import TruthShieldDetector, CompanyFactCheckRequest
+
+        async def _slow_wiki(query, language):
+            hits = [{"url": f"https://de.wikipedia.org/wiki/{query[:5]}", "title": query, "project": "wiki"}]
+            await asyncio.sleep(0.05 if "Erste" in query else 0.01)
+            return hits if "Erste" in query else []
+
+        detector = TruthShieldDetector()
+        detector.ai_engine = make_engine(plausibility=95)
+        monkeypatch.setattr(wiki_api, "search_mediawiki_sources", _slow_wiki)
+
+        async def _both():
+            return await asyncio.gather(*[
+                detector.fact_check_company_claim(CompanyFactCheckRequest(text=text))
+                for text in ("Erste Aussage.", "Zweite Aussage.")
+            ])
+
+        first, second = (result.details for result in asyncio.run(_both()))
+        assert [hit["title"] for hit in first["mediawiki_sources"]] == ["Erste Aussage."]
+        assert second["mediawiki_sources"] == []
+        assert first["api_usage"]["mediawiki"]["results"] == 1
+        assert second["api_usage"]["mediawiki"]["results"] == 0
+
+    def test_search_details_are_not_sent_twice(self, make_engine):
+        fact_check = _check(make_engine(), "Eine Aussage.")
+        assert fact_check.api_usage["mediawiki"]["available"] is True
+        assert not {"api_usage", "mediawiki_sources"} & set(fact_check.model_dump())
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_a_draft_has_no_engagement_yet(self, make_engine, fails):
+        engine = make_engine(plausibility=5)
+        fact_check = _check(engine, "Die Erde ist flach.")
+        if fails:
+            engine.openai_client = None
+        for reply in _reply(engine, "Die Erde ist flach.", fact_check).values():
+            assert reply.engagement_score is None
+
+
+class TestInstitutionsTheCodeRecommends:
+    """A site the code offers as further reading has to be on the trusted list."""
+
+    @pytest.mark.parametrize("claim,domain,label", [
+        ("Die Masernimpfung macht krank.", "rki.de", "RKI"),
+        ("Der Klimawandel ist erfunden.", "ipcc.ch", "IPCC"),
+        ("Der Klimawandel ist erfunden.", "nasa.gov", "NASA"),
+    ])
+    def test_institution_can_be_named(self, make_engine, claim, domain, label):
+        engine = make_engine(plausibility=5)
+        fact_check = _check(engine, claim)
+        source, = [s for s in fact_check.sources if domain in s.url]
+        assert source.usage_type == "AUTHORITY"
+        assert label in _reply(engine, claim, fact_check)["de"].response_text
+
+    @pytest.mark.parametrize("company", [
+        "GuardianAvatar", "PolicyAvatar", "MemeAvatar", "EuroShieldAvatar", "ScienceAvatar",
+    ])
+    def test_no_dead_fact_checker_is_offered(self, make_engine, company):
+        urls = " ".join(s.url for s in make_engine()._get_prioritized_sources("Eine Aussage.", company))
+        assert "factcheckeu" not in urls    # an empty page today
+        assert "mimikama.at" not in urls    # moved to mimikama.org
