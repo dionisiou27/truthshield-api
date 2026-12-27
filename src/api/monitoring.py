@@ -1,9 +1,10 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, validator
 from typing import List, Optional, Dict
 from datetime import datetime
 import logging
 
+from src.api.auth import Person, require_person
 from src.services.social_monitor import SocialMediaMonitor
 from src.core.config import settings
 from src.core.prioritization import PrioritizedItem
@@ -22,7 +23,8 @@ from src.core.audit import AuditLog
 from random import random
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/monitor", tags=["Social Media Monitoring"])
+router = APIRouter(prefix="/api/v1/monitor", tags=["Social Media Monitoring"],
+                   dependencies=[Depends(require_person)])
 
 # Global instances
 social_monitor = SocialMediaMonitor()
@@ -580,7 +582,6 @@ class TriageItemResponse(BaseModel):
 class TriageActionRequest(BaseModel):
     content_id: str
     action: str  # approve | edit | escalate | archive
-    analyst: str
     time_spent_seconds: int
     template_text: Optional[str] = None
     sources: Optional[List[Dict]] = None
@@ -653,14 +654,12 @@ async def triage_batch(items: List[TriageItemRequest]):
     return [await triage_item(item) for item in items]
 
 @router.post("/triage/action", response_model=TriageActionResponse)
-async def triage_action(body: TriageActionRequest):
-    if body.action == "approve" and not body.analyst.strip():
-        raise HTTPException(status_code=422, detail="Approval needs a named analyst.")
-
+async def triage_action(body: TriageActionRequest, person: Person):
+    """The analyst is the person who is logged in, whatever the request says."""
     # Only an approval turns the draft label into "human-reviewed".
     text = body.template_text
     if body.action == "approve" and text:
-        text = mark_human_reviewed(text, reviewer=body.analyst, language=body.language)
+        text = mark_human_reviewed(text, reviewer=person, language=body.language)
 
     # Build clipboard-ready text if approving or editing
     queued = False
@@ -677,7 +676,7 @@ async def triage_action(body: TriageActionRequest):
             "template_text": text,
             "sources": body.sources or [],
             "verified": True,
-        }, approved_by=body.analyst)
+        }, approved_by=person)
         queued = True
 
     # Audit record
@@ -685,7 +684,7 @@ async def triage_action(body: TriageActionRequest):
         "type": "triage_action",
         "content_id": body.content_id,
         "action": body.action,
-        "analyst": body.analyst,
+        "analyst": person,
         "time_spent_seconds": body.time_spent_seconds,
         "queued": queued,
     })

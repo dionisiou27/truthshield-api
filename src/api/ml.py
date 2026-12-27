@@ -1,12 +1,13 @@
 """
 ML API Endpoints for Guardian Learning Pipeline
 """
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Dict, List, Optional
 from datetime import datetime
 import logging
 
+from src.api.auth import require_person
 from src.ml.guardian.claim_router import ClaimRouter, PolicyClaimRouter
 from src.ml.guardian.source_ranker import SourceRanker, SourceCandidate, SourceClass
 from src.ml.guardian.response_generator import get_generator, GuardianResponse
@@ -15,7 +16,7 @@ from src.ml.learning.feedback import get_collector, EngagementMetrics
 from src.ml.learning.logging import get_learning_logger
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/ml", tags=["ML Learning"])
+router = APIRouter(prefix="/api/v1/ml", tags=["ML Learning"], dependencies=[Depends(require_person)])
 
 
 # === Request/Response Models ===

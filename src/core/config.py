@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     twitter_access_token_secret: Optional[str] = None
     
     # Security
+    access_tokens: str = ""  # "Aki:<sha256>,Anna:<sha256>", see src/core/access.py
     secret_key: str = "your-secret-key-change-this"
     jwt_secret: str = "your-jwt-secret-change-this"
     

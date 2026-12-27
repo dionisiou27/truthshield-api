@@ -868,16 +868,6 @@ class TestNothingPublishesWithoutAPerson:
         assert entry["approved_by"] == "A. Analyst"
         assert queue.list()[0]["approved_by"] == "A. Analyst"
 
-    def test_enqueue_endpoint_needs_approval_even_when_enabled(self, queue, monkeypatch):
-        import asyncio
-        from src.api import content
-        monkeypatch.setattr(content, "publish_queue", queue)
-        monkeypatch.setattr(content.settings, "auto_post_enabled", True)
-        request = content.PublishEnqueueRequest(content={"text": "x"}, verified=True)
-        out = asyncio.run(content.publish_enqueue(request))
-        assert out == {"auto_post_enabled": True, "queued": False, "reason": "no_human_approval"}
-        assert queue.list() == []
-
     @pytest.fixture
     def monitoring(self, queue, tmp_path, monkeypatch):
         import importlib.util
@@ -894,10 +884,10 @@ class TestNothingPublishesWithoutAPerson:
     def test_approval_sets_label_and_reviewer(self, monitoring, queue):
         import asyncio
         body = monitoring.TriageActionRequest(
-            content_id="c1", action="approve", analyst="A. Analyst", time_spent_seconds=87,
+            content_id="c1", action="approve", time_spent_seconds=87,
             template_text=append_ai_disclosure("Antwort.", "de"),
         )
-        out = asyncio.run(monitoring.triage_action(body))
+        out = asyncio.run(monitoring.triage_action(body, person="A. Analyst"))
         assert out.queued is True
         assert AI_DISCLOSURE_DE in out.clipboard_text
         assert AI_DISCLOSURE_DRAFT_DE not in out.clipboard_text
@@ -906,20 +896,21 @@ class TestNothingPublishesWithoutAPerson:
     def test_edit_keeps_draft_label_and_queues_nothing(self, monitoring, queue):
         import asyncio
         body = monitoring.TriageActionRequest(
-            content_id="c1", action="edit", analyst="A. Analyst", time_spent_seconds=10,
+            content_id="c1", action="edit", time_spent_seconds=10,
             template_text=append_ai_disclosure("Antwort.", "de"),
         )
-        out = asyncio.run(monitoring.triage_action(body))
+        out = asyncio.run(monitoring.triage_action(body, person="A. Analyst"))
         assert AI_DISCLOSURE_DRAFT_DE in out.clipboard_text
         assert queue.list() == []
 
     def test_approval_without_a_name_is_rejected(self, monitoring, queue):
+        """The login never hands over a blank name. This is the second lock."""
         import asyncio
         body = monitoring.TriageActionRequest(
-            content_id="c1", action="approve", analyst=" ", time_spent_seconds=1, template_text="x",
+            content_id="c1", action="approve", time_spent_seconds=1, template_text="x",
         )
-        with pytest.raises(monitoring.HTTPException):
-            asyncio.run(monitoring.triage_action(body))
+        with pytest.raises(ValueError):
+            asyncio.run(monitoring.triage_action(body, person=" "))
         assert queue.list() == []
 
 
@@ -1918,9 +1909,11 @@ class TestExpertBeatsLikes:
         import asyncio
         monkeypatch.chdir(tmp_path)  # the module opens its database on import
         from src.api import ml_feedback
+        from src.core.audit import AuditLog
         from src.core.ml_learning import TruthShieldMLSystem
         system = TruthShieldMLSystem(str(tmp_path / "ml.db"))
         monkeypatch.setattr(ml_feedback, "ml_system", system)
+        monkeypatch.setattr(ml_feedback, "audit_log", AuditLog(str(tmp_path / "audit.jsonl")))
         known_id = asyncio.run(system.record_fact_check(
             "Eine Aussage", "de", "GuardianAvatar", "tiktok", True, 0.9, 0.0, [], "Antwort"))
         monkeypatch.setattr(ml_feedback, "known_id", known_id, raising=False)
@@ -1936,7 +1929,7 @@ class TestExpertBeatsLikes:
     def _expert(api, interaction_id, is_correct):
         import asyncio
         return asyncio.run(api.submit_expert_feedback(
-            api.ExpertFeedback(interaction_id=interaction_id, is_correct=is_correct)))
+            api.ExpertFeedback(interaction_id=interaction_id, is_correct=is_correct), person="E. Expert"))
 
     @pytest.mark.parametrize("is_correct,signal", [(False, "expert_corrected"), (True, "expert_verified")])
     @pytest.mark.parametrize("likes", [1, 5000])
@@ -2200,3 +2193,235 @@ class TestAWordAloneIsNoThreat:
 
     def test_the_article_is_no_death(self):
         assert not ClaimRouter().analyze_claim("Die Erde ist flach").is_sensitive
+
+
+# ============================================================================
+# P0.10 — Login: nobody changes anything without a name
+# ============================================================================
+
+class TestAccessTokens:
+    """The server knows hashes only, and a broken setting lets nobody in."""
+
+    HASH = "ab" * 32
+
+    def test_a_token_belongs_to_one_person(self):
+        from src.core.access import hash_token, new_token, parse_access_tokens, person_for
+        aki, anna = new_token(), new_token()
+        entries = parse_access_tokens(f"Aki:{hash_token(aki)}, Anna:{hash_token(anna)}")
+        assert (person_for(aki, entries), person_for(anna, entries)) == ("Aki", "Anna")
+        assert person_for(new_token(), entries) is None
+
+    def test_a_leaked_setting_lets_nobody_in(self):
+        from src.core.access import hash_token, new_token, parse_access_tokens, person_for
+        token = new_token()
+        setting = f"Aki:{hash_token(token)}"
+        for stolen in (setting, hash_token(token), "Aki", "", "ä"):
+            assert person_for(stolen, parse_access_tokens(setting)) is None
+
+    def test_old_and_new_token_work_side_by_side(self):
+        """So a token can be replaced without a gap."""
+        from src.core.access import hash_token, new_token, parse_access_tokens, person_for
+        old, new = new_token(), new_token()
+        both = parse_access_tokens(f"Aki:{hash_token(old)},Aki:{hash_token(new)}")
+        assert person_for(old, both) == person_for(new, both) == "Aki"
+        assert person_for(old, parse_access_tokens(f"Aki:{hash_token(new)}")) is None
+
+    @pytest.mark.parametrize("setting", [
+        "", " , ", "Aki", "Aki:", "Aki:secret", HASH, ":" + HASH, " :" + HASH,
+        "Aki:" + HASH[:-1], "Aki:" + HASH + "0", "A\nki:" + HASH,
+    ])
+    def test_a_broken_entry_lets_nobody_in(self, setting):
+        from src.core.access import parse_access_tokens
+        assert parse_access_tokens(setting) == ()
+
+    def test_a_broken_entry_does_not_lock_out_the_others(self):
+        from src.core.access import parse_access_tokens
+        assert parse_access_tokens(f"Anna:oops,Aki:{self.HASH},Bob") == (("Aki", self.HASH),)
+
+    def test_a_token_pasted_by_mistake_is_not_logged(self, caplog):
+        from src.core.access import new_token, parse_access_tokens
+        token = new_token()
+        assert parse_access_tokens(f"Aki:{token}") == ()
+        assert "entry 1" in caplog.text and token not in caplog.text
+
+    def test_the_setting_comes_from_the_environment(self, monkeypatch):
+        from src.core.config import Settings
+        monkeypatch.delenv("ACCESS_TOKENS", raising=False)
+        assert Settings(_env_file=None).access_tokens == ""
+        monkeypatch.setenv("ACCESS_TOKENS", f"Aki:{self.HASH}")
+        assert Settings(_env_file=None).access_tokens == f"Aki:{self.HASH}"
+
+    @staticmethod
+    def _script(*name):
+        import subprocess
+        from pathlib import Path
+        script = Path(__file__).parent.parent / "scripts" / "create_access_token.py"
+        return subprocess.run([sys.executable, str(script), *name], capture_output=True, text=True)
+
+    def test_the_script_prints_a_token_and_its_entry(self):
+        import re
+        from src.core.access import parse_access_tokens, person_for
+        out = self._script("Anna", "Muster").stdout
+        token = re.search(r"\bts_\S{40,}", out).group()
+        entry = re.search(r"Anna Muster:[0-9a-f]{64}", out).group()
+        assert person_for(token, parse_access_tokens(entry)) == "Anna Muster"
+
+    @pytest.mark.parametrize("name", [[], [" "], ["A,B"], ["A:B"]])
+    def test_the_script_refuses_names_that_break_the_setting(self, name):
+        done = self._script(*name)
+        assert (done.returncode, done.stdout) == (2, "")
+
+
+@pytest.fixture
+def api(monitoring_api, tmp_path, monkeypatch):
+    """The real functions behind the login, over HTTP, with two people."""
+    import json
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    monkeypatch.chdir(tmp_path)  # ml_feedback opens its database on import
+    from src.api import auth, compliance, content, ml, ml_feedback
+    from src.core.access import hash_token, new_token
+    from src.core.audit import AuditLog
+    from src.core.ml_learning import TruthShieldMLSystem
+    from src.core.publish import PublishQueue
+
+    audit, queue = AuditLog(str(tmp_path / "audit.jsonl")), PublishQueue(str(tmp_path / "queue.json"))
+    for module in (auth, compliance, ml_feedback):
+        monkeypatch.setattr(module, "audit_log", audit)
+    monkeypatch.setattr(monitoring_api, "auditor", audit)
+    monkeypatch.setattr(monitoring_api, "publisher", queue)
+    monkeypatch.setattr(content, "publish_queue", queue)
+    monkeypatch.setattr(ml_feedback, "ml_system", TruthShieldMLSystem(str(tmp_path / "ml.db")))
+
+    settings, tokens = auth.settings, {"Aki": new_token(), "Anna": new_token()}
+    monkeypatch.setattr(settings, "auto_post_enabled", True)
+    monkeypatch.setattr(settings, "access_tokens", ",".join(f"{n}:{hash_token(t)}" for n, t in tokens.items()))
+    for name in ("transparency_required", "transparency_label_en", "transparency_label_de"):
+        monkeypatch.setattr(settings, name, getattr(settings, name))  # put back after the test
+
+    app = FastAPI()
+    for module in (monitoring_api, content, compliance, ml, ml_feedback):
+        app.include_router(module.router)
+    client = TestClient(app)
+
+    def call(method, path, who=None, headers=None, **body):
+        headers = headers or ({"Authorization": f"Bearer {tokens[who]}"} if who else {})
+        return client.request(method, path, headers=headers, json=body if method == "POST" else None)
+
+    def log():
+        return [json.loads(line) for line in audit.path.read_text(encoding="utf-8").splitlines()]
+
+    return SimpleNamespace(call=call, log=log, queue=queue, tokens=tokens, settings=settings,
+                           monitoring=monitoring_api, ml_feedback=ml_feedback, paths=app.openapi()["paths"])
+
+
+def _source(path):
+    from pathlib import Path
+    return (Path(__file__).parent.parent / path).read_text(encoding="utf-8")
+
+
+class TestLogin:
+    """Everything but the fact-check asks who is calling."""
+
+    # Reading what the project says about transparency is for everybody.
+    PUBLIC = {("GET", "/api/v1/compliance/transparency"), ("GET", "/api/v1/compliance/dpa/clauses")}
+
+    @staticmethod
+    def _answers(api):
+        import re
+        return {(method.upper(), path): api.call(method.upper(), re.sub(r"{\w+}", "x", path)).status_code
+                for path, methods in api.paths.items() for method in methods}
+
+    def test_everything_is_closed_without_a_token(self, api):
+        answers = self._answers(api)
+        assert len(answers) > 40
+        assert {function for function, status in answers.items() if status != 401} == self.PUBLIC
+
+    def test_everything_is_closed_when_the_setting_is_missing(self, api, monkeypatch):
+        monkeypatch.setattr(api.settings, "access_tokens", "")
+        answers = self._answers(api)
+        assert {function for function, status in answers.items() if status != 503} == self.PUBLIC
+        assert api.call("GET", "/api/v1/monitor/watchlists", who="Aki").status_code == 503
+
+    @pytest.mark.parametrize("scheme,change", [
+        ("Bearer", lambda t: t + "x"), ("Bearer", lambda t: t[:-1]), ("Bearer", str.upper), ("Bearer", lambda t: ""),
+        ("Basic", str), ("", str),
+    ])
+    def test_a_wrong_token_is_refused(self, api, scheme, change):
+        header = {"Authorization": f"{scheme} {change(api.tokens['Aki'])}"}
+        refused = api.call("GET", "/api/v1/monitor/watchlists", headers=header)
+        assert (refused.status_code, refused.headers["WWW-Authenticate"]) == (401, "Bearer")
+
+    def test_the_demo_page_needs_no_token(self):
+        import re
+        assert set(re.findall(r"/api/v1/[\w/-]+", _source("docs/index.html"))) == {"/api/v1/detect/universal"}
+        for file in ("src/api/main.py", "src/api/detection.py"):
+            assert "src.api.auth" not in _source(file)
+
+    def test_a_new_part_of_the_api_needs_a_decision(self):
+        """If this fails: is the new part for everybody, or does it belong behind the login?"""
+        import re
+        main = _source("src/api/main.py")
+        assert set(re.findall(r"include_router\((\w+)\)", main)) == {
+            "detection_router",  # for everybody
+            "monitoring_router", "content_router", "compliance_router", "ml_router", "ml_feedback_router"}
+        assert not re.findall(r"@app\.(?:post|put|patch|delete)", main)
+
+
+class TestTheNameComesFromTheToken:
+    """Nobody can approve something in somebody else's name."""
+
+    def test_approval(self, api):
+        done = api.call("POST", "/api/v1/monitor/triage/action", who="Anna", analyst="Dr. Somebody Else",
+                        content_id="c1", action="approve", time_spent_seconds=87,
+                        template_text=append_ai_disclosure("Antwort.", "de"))
+        assert done.json()["queued"] is True and AI_DISCLOSURE_DE in done.json()["clipboard_text"]
+        assert [entry["approved_by"] for entry in api.queue.list()] == ["Anna"]
+        assert [(e["type"], e.get("person") or e["analyst"]) for e in api.log()] == [
+            ("request", "Anna"), ("triage_action", "Anna")]
+
+    def test_publish_queue(self, api):
+        done = api.call("POST", "/api/v1/content/publish/enqueue", who="Aki",
+                        content={"text": "x"}, verified=True, approved_by="Dr. Somebody Else")
+        assert done.json()["entry"]["approved_by"] == "Aki"
+
+    def test_a_stranger_approves_nothing(self, api):
+        for path, body in {
+            "/api/v1/monitor/triage/action": dict(content_id="c1", action="approve", analyst="Aki",
+                                                  time_spent_seconds=1, template_text="x"),
+            "/api/v1/content/publish/enqueue": dict(content={"text": "x"}, verified=True, approved_by="Aki"),
+        }.items():
+            assert api.call("POST", path, **body).status_code == 401
+        assert (api.queue.list(), api.log()) == ([], [])
+
+    def test_expert_feedback(self, api):
+        import asyncio
+        known_id = asyncio.run(api.ml_feedback.ml_system.record_fact_check(
+            "Eine Aussage", "de", "GuardianAvatar", "tiktok", True, 0.9, 0.0, [], "Antwort"))
+        done = api.call("POST", "/api/v1/ml/expert-feedback", who="Anna", interaction_id=known_id, is_correct=False)
+        assert done.json()["learning_signal"] == "expert_corrected"
+        entry = api.log()[-1]
+        assert (entry["type"], entry["person"], entry["interaction_id"]) == ("expert_feedback", "Anna", known_id)
+
+    def test_changed_settings(self, api):
+        weights = api.monitoring.kpi_decider.harm_weights
+        before = dict(weights)
+        assert api.call("POST", "/api/v1/monitor/kpi/harm/fraud", weight=3.0).status_code == 401
+        assert (weights, api.log()) == (before, [])
+        assert api.call("POST", "/api/v1/monitor/kpi/harm/fraud", who="Aki", weight=3.0).status_code == 200
+        assert weights["fraud"] == 3.0
+        assert [(e["person"], e["method"], e["path"]) for e in api.log()] == [
+            ("Aki", "POST", "/api/v1/monitor/kpi/harm/fraud")]
+
+    def test_transparency_switch(self, api):
+        off = dict(transparency_required=False, transparency_label_en="none", transparency_label_de="keins")
+        assert api.call("POST", "/api/v1/compliance/transparency", **off).status_code == 401
+        assert api.settings.transparency_required is True
+        assert api.call("POST", "/api/v1/compliance/transparency", who="Aki", **off).status_code == 200
+        entry = api.log()[-1]
+        assert (entry["person"], entry["transparency_required"]) == ("Aki", False)
+
+    def test_reading_is_not_logged(self, api):
+        assert api.call("GET", "/api/v1/monitor/watchlists", who="Aki").json() == {}
+        assert api.log() == []

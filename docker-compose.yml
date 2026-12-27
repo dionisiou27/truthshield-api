@@ -11,6 +11,7 @@ services:
       - DEBUG=true
       - HUGGINGFACE_API_KEY=${HUGGINGFACE_API_KEY:-demo}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-demo}
+      - ACCESS_TOKENS=${ACCESS_TOKENS:-}
     volumes:
       - ./demo_data:/app/demo_data
       - ./src:/app/src
