@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | Classification | Dual-Use · Defence Ready · Unclassified |
-| Edition | **v5.0 Unified Edition** — June 2026 (supersedes Strategic v3.1 and Technical Whitepaper Dec 2025) |
+| Edition | **v5.0 Unified Edition** — June 2026, revised December 2026 (supersedes Strategic v3.1 and Technical Whitepaper Dec 2025) |
 | Technology Readiness | **TRL 4** (prototype validated through expert review and computational simulation) |
 | Canonical source | TruthShield Master v1.1 — this document is a projection of the master |
 | Founder | Dionysios Andres · contact@truthshield.eu · www.truthshield.eu |
@@ -22,7 +22,7 @@ The system is **human-gated and machine-paced**. Machine speed where it is safe 
 
 Architecturally, TruthShield deploys as sovereign national **nodes** — each a full local pipeline in local language under local compliance — connected through a **mesh** at the detection and orchestration layer only. When a narrative wave is countered in one node, neighbouring nodes are pre-armed before the wave translates into their language space. *The mesh proposes; sovereignty disposes.*
 
-The project is embedded in a pan-European consortium preparing a Horizon Europe Cluster 2 resubmission under **HORIZON-CL2-2026-01-DEMOCRACY-08** (electoral integrity / FIMI; deadline 23 September 2026), carries a pre-registered evaluation programme (OSF: osf.io/95jm2; SocArXiv preprint: osf.io/preprints/socarxiv/37bvc_v1), and was independently validated in threat-model terms by the NATO StratCom COE assessment "Beyond Spam Bots" (April 2026), published more than a year after prototype development began.
+The project is embedded in a pan-European consortium whose second Horizon Europe Cluster 2 proposal under **HORIZON-CL2-2026-01-DEMOCRACY-08** (electoral integrity / FIMI) was submitted on 23 September 2026 and is under evaluation, carries a pre-registered evaluation programme (OSF: osf.io/95jm2; SocArXiv preprint: osf.io/preprints/socarxiv/37bvc_v1), and was independently validated in threat-model terms by the NATO StratCom COE assessment "Beyond Spam Bots" (April 2026), published more than a year after prototype development began.
 
 ---
 
@@ -189,7 +189,7 @@ Meme-format counter-content (concept generation + templated rendering, watermark
 
 ## 8 · Governance, Ethics, and Dual Use
 
-**Principles (node and mesh level).** Human-in-the-loop for all interventions · full transparency (declared AI-assistance, complete audit trail, C2PA content credentials where applicable) · source-first methodology (style is optimised, facts never) · EU AI Act Article 14 human-oversight compliance, DSA-conformant data access, GDPR-conformant processing (data minimisation, with keyed pseudonyms instead of account names in posts kept as evidence and deletion after 30 days by default; anonymous engagement metrics; EU data residency) · independent ethics board (civil society, academia, European institutions).
+**Principles (node and mesh level).** Human-in-the-loop for all interventions · full transparency (declared AI-assistance, complete audit trail, C2PA content credentials where applicable) · source-first methodology (style is optimised, facts never) · EU AI Act Article 14 human-oversight compliance, DSA-conformant data access, GDPR-conformant processing (data minimisation, with keyed pseudonyms instead of account names in posts kept as evidence and deletion after 30 days by default; anonymous engagement metrics; EU data residency planned, since the prototype uses external AI and search services that do not guarantee it by default) · independent ethics board (civil society, academia, European institutions).
 
 **Red lines (non-negotiable).** No election interference · no micro-targeting of individuals · no covert operations or astroturfing · no exploitation of psychological vulnerabilities · no undisclosed automation · no licensing to non-democratic actors. Red lines bind every node and the mesh; violation triggers immediate de-meshing.
 
@@ -231,7 +231,10 @@ The B2C community is deliberately **not** a revenue pillar: it is the flywheel a
 ## 11 · Roadmap 2026–2028 (TRL 4 → TRL 6)
 
 **2026 · Validation, institutional anchoring, mesh design.**
-Q3: DEMOCRACY-08 resubmission (23 Sept) · consortium finalised as node topology · pre-seed (€600k) · production hardening of the prototype (rate limiting, retry logic, circuit breakers, caching layer, Tier-A feed expansion). Q4: MVP live on TikTok with the first node (DE) · 1,000 verified, reproducible interventions · semi-automated response queue with HITL approval workflow · engagement snapshots (1h/6h/24h) · education layer 1.0 · B2C community beta.
+Q3: DEMOCRACY-08 resubmission (23 Sept) · consortium finalised as node topology · pre-seed (€600k) · production hardening of the prototype (rate limiting, retry logic, circuit breakers, caching layer, Tier-A feed expansion).
+
+**Next, no fixed date · First live node.**
+MVP live on TikTok with the first node (DE) · 1,000 verified, reproducible interventions · semi-automated response queue with HITL approval workflow · engagement snapshots (1h/6h/24h) · education layer 1.0 · B2C community beta.
 
 **2027 · Multi-node scaling and learning-loop activation.**
 H1: learning loop live (online bandit updates, drift detection, weekly red-team testing) · median response < 20 min end-to-end, every reply approved by a person, draft approval rate ≥ 95 % · **TRL 5** demonstrated in relevant environment · multilingual expansion · nodes two and three (PL, RO target) · Horizon project operational if funded · community 1,000+ active counter-speakers. H2: 2–3 institutional pilots · MRR ≥ €30k · DSA/AI-Act compliance pack verified · Trusted Flagger status · diaspora pilots (Russian-/Turkish-speaking populations in the EU) · first cross-node operational drill.
@@ -283,4 +286,4 @@ Vosoughi, S., Roy, D. & Aral, S. (2018). *The Spread of True and False News Onli
 
 ---
 
-*TruthShield Strategic & Technical Whitepaper · v5.0 Unified Edition · June 2026 · TRL 4 · Projection of Master v1.1*
+*TruthShield Strategic & Technical Whitepaper · v5.0 Unified Edition · June 2026, revised December 2026 · TRL 4 · Projection of Master v1.1*

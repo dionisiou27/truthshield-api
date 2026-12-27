@@ -10,6 +10,12 @@
 - **Personal data** (section 8). "No personal user data collected" did not hold.
   Evidence snapshots keep the text and the id of a post, which is personal data
   even with a pseudonym. The section now names the safeguards instead.
+- **EU data residency** (section 8). Marked as planned. Texts go to external AI
+  and search services, and the code sets no EU region for them.
+- **Horizon Europe proposal** (section 1). Submitted on 23 September 2026, no
+  longer "preparing".
+- **Roadmap** (section 11). The first live version on TikTok and everything that
+  depends on it no longer carry a date. They were planned for the end of 2026.
 
 ### Verdicts and sources say only what was checked
 
