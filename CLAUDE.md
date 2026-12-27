@@ -101,8 +101,8 @@ output_length:
   sentences: "4-5"
   max_chars: 450
 sources:
-  required: 3
-  format_en: "Sources: A | B | C"
+  max: 3                          # only sources that were found, never padded
+  format_en: "Sources: A | B | C" # written by code, not by the model
 learning_mode: dynamic
 no_static_templates: true
 ```
@@ -130,11 +130,14 @@ FIRM = "firm"           # "That's false. The data shows..."
 SPICY = "spicy"         # "Wild claim. Reality check:"
 ```
 
-**Context-Based Soft Nudges:**
+**Hard Tone Rules (`allowed_tones`, applied before sampling, not learnable):**
+- Hate, threats, atrocity denial → FIRM only (clear boundary)
+- High risk, mass violence or an open verdict → FIRM or EMPATHIC (no jokes)
+
+**Context-Based Soft Nudges (within the allowed tones):**
 - Health/science claims → EMPATHIC preference
 - Conspiracy claims → WITTY/SPICY preference
-- High risk → FIRM preference (no jokes)
-- Hate/threats → FIRM only (clear boundary)
+- High risk → FIRM preference
 
 **Source Mix Strategies:**
 - `institution_heavy` - Prioritize PRIMARY_INSTITUTION
@@ -165,6 +168,18 @@ final_score = (
 ```
 
 **No hard filters** - all sources compete, best ones float to top.
+
+---
+
+## Verdict Rules
+- Only the analysis sets the plausibility rating. Word-level checks (`text_detection.py`)
+  end up in `review_hints` for the reviewer and never change a verdict.
+- Known false narratives (`known_narratives.py`) confirm a verdict when a text repeats them.
+  A text that reports, denies or corrects the narrative does not count as repeating it.
+- If a fixed rule and the analysis disagree, no verdict is issued and a person decides.
+- No counter-speech for a claim rated likely true, and none when nothing was checked.
+- A reply names only sources found for the claim (`source_selection.py`). Homepages of
+  institutions appear as "Read more" / "Mehr dazu".
 
 ---
 
@@ -376,6 +391,8 @@ bench/batches/euronews_starmer_china_v2.json  # China/UK grey-zone (12 claims)
 - `src/ml/learning/bandit.py` - Thompson Sampling (4 tone buckets)
 - `src/ml/learning/feedback.py` - Engagement metrics collection
 - `src/ml/learning/scoreboard.py` - Quality metrics and boundary detection
+- `src/core/known_narratives.py` - Known false narratives with official records
+- `src/core/source_selection.py` - Topic matching, source labels, closing line of a reply
 
 ### Services
 - `src/services/rss_freshness.py` - RSS-based freshness checking
