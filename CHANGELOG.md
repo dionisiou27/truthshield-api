@@ -2,6 +2,15 @@
 
 ## 2026-12-27
 
+### Whitepaper separates what is built from what is planned
+
+#### Changed
+- **Four-eyes principle** (`docs/STRATEGIC_WHITEPAPER.md`, 5.2.5). Marked as
+  planned, because the code asks for one reviewer only.
+- **Personal data** (section 8). "No personal user data collected" did not hold.
+  Evidence snapshots keep the text and the id of a post, which is personal data
+  even with a pseudonym. The section now names the safeguards instead.
+
 ### Verdicts and sources say only what was checked
 
 Fixed word rules marked true statements as misinformation, replies argued
